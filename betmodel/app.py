@@ -816,7 +816,47 @@ def nfl_detail(d, unit):
                   "totals 15% / 85%, the mixes that tested best against closing lines. Positive EV in green.", class_="note")
     return ui.div(BACK, detail_header(d), head, reco_box(d, unit), bars, sim_section(d),
                   table("Spread", rows_s), table("Total", rows_t), table("Moneyline", rows_m),
-                  props_section(d), margins, inj, note, class_="detail")
+                  props_section(d), sim_lines_section(d), margins, inj, note, class_="detail")
+
+
+def _poss(name: str) -> str:
+    return f"{name}'" if name.endswith("s") else f"{name}'s"
+
+
+def sim_sentence(x) -> str:
+    """'From the model's 20,000 simulated games: Jalen Coker's receiving yards were over 46.5 in 31% of them
+    (average 41). Kalshi: 46%.'"""
+    from . import playersim as PS, props as P
+    n = f"{PS.N_SIMS:,}"
+    kal = f" Kalshi: {x['kalshi']:.0%}." if x.get("kalshi") is not None else ""
+    if x["stat"] == "td":
+        return f"From the model's {n} simulated games: {x['player']} scored a touchdown in {x['p_over']:.0%} of them.{kal}"
+    lab = P.STATS.get(x["stat"], (x["stat"],))[0]
+    avg = f"{x['mean']:.0f}" if x["mean"] >= 10 else f"{x['mean']:.1f}"
+    return (f"From the model's {n} simulated games: {_poss(x['player'])} {lab} were over {x['line']:g} in "
+            f"{x['p_over']:.0%} of them (average {avg}).{kal}")
+
+
+def sim_lines_section(d):
+    """Every player's DraftKings lines played out in the simulation: how often he went over each one."""
+    from itertools import groupby
+    rows = [x for x in d.get("sim_lines") or [] if x.get("p_over") is not None]
+    if not rows:
+        return None
+    blocks = []
+    for (team, player), xs in groupby(rows, key=lambda x: (x["team"], x["player"])):
+        xs = list(xs)
+        blocks.append(ui.div(ui.div(ui.tags.b(player), ui.tags.small(f"  {team} {xs[0].get('pos') or ''}".rstrip(),
+                                                                       class_="muted")),
+                             *[ui.div(sim_sentence(x), class_="sub", style="margin:2px 0 0 0") for x in xs],
+                             style="margin:10px 0"))
+    return ui.div(ui.h6("Simulated player lines"), *blocks, ui.div(
+        "Each player's numbers come from his earlier games (this season and last, recent ones counting more), scaled "
+        "to this game's expected score and played out in the simulated games, where his team's score moves his "
+        "volume. Lines are DraftKings'. Tested on this season's settled Kalshi props, these chances are less "
+        "accurate than Kalshi's (Brier 0.164 against 0.151; 0.211 is a blind guess), so they're shown for "
+        "information: the simulation only vetoes a prop bet when it gives that side 5 to 15 points less than Kalshi.",
+        class_="note"), class_="sect")
 
 
 CHECKS_NOTE = ("DraftKings' prop prices weren't available on this run: its feed turns GitHub's servers away, and your "

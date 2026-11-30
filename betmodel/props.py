@@ -737,14 +737,67 @@ def evaluate(offers: list[dict], ladders: dict, cfg: dict, inj: dict) -> list[di
 VETO = (-0.15, -0.05)
 
 
-def add_sim(ev: list[dict], games: dict) -> str:
+def projector():
+    """The player simulation's data for this run (None, with the reason, when it can't load)."""
+    from . import playersim as PS
+    try:
+        return PS.Projector(), ""
+    except Exception as e:
+        return None, f"Player props: the simulation didn't run ({type(e).__name__}: {e})"
+
+
+STAT_ORDER = ["pass_yds", "pass_att", "pass_cmp", "pass_tds", "pass_int", "rush_yds", "rush_att", "rec", "rec_yds",
+              "rr_yds", "td"]
+POS_ORDER = {"QB": 0, "RB": 1, "FB": 1, "WR": 2, "TE": 3}
+
+
+def sim_lines(rows: list[dict], games: dict, ladders: dict, pj) -> int:
+    """Each game's simulated player lines (d['sim_lines']): for every over/under line DraftKings lists (and anytime
+    TDs), how often the player went over it in the simulated games, his average there, and Kalshi's chance."""
+    from . import playersim as PS
+    if pj is None:
+        return 0
+    want = {}
+    for o in rows:
+        ou = o.get("kind") == "ou" and o.get("side", "OVER") == "OVER"
+        if ou or (o.get("kind") == "td" and o.get("k") == 1):
+            want.setdefault((o["home"], o["away"], o["pn"], o["team"], o["stat"]), {})[o["k"]] = o
+    out = {}
+    for (h, a, pn, team, stat), ks in want.items():
+        d = games.get((h, a))
+        if d is None or d.get("mu_fair") is None or d.get("tau_fair") is None or team not in (h, a):
+            continue
+        pts = PS.team_points(float(d["mu_fair"]), float(d["tau_fair"]), team == h)
+        import zlib
+        got = pj.chances(pn, team, stat, sorted(ks), pts, seed=zlib.crc32(f"{h}|{a}|{pn}|{stat}".encode()))
+        if got is None:
+            continue
+        ch, mean, games_seen = got
+        hist = pj.player(pn, team)
+        pos = str(hist["position"].iloc[-1]) if hist is not None and len(hist) else ""
+        lad = ladders.get((h, a, stat, pn))
+        for k, o in ks.items():
+            kal = at_least(lad["steps"], k, STATS[stat][6]) if lad else None
+            out.setdefault((h, a), []).append({
+                "player": o["player"], "team": team, "pos": pos, "stat": stat, "line": k - 0.5, "k": k,
+                "p_over": ch.get(k), "mean": mean, "games": games_seen, "kalshi": kal[0] if kal else None})
+    n = 0
+    for (h, a), xs in out.items():
+        xs.sort(key=lambda x: (x["team"] != a, POS_ORDER.get(x["pos"], 4), x["player"],
+                               STAT_ORDER.index(x["stat"]) if x["stat"] in STAT_ORDER else 99, x["k"]))
+        games[(h, a)]["sim_lines"] = xs
+        n += len(xs)
+    return n
+
+
+def add_sim(ev: list[dict], games: dict, pj=None) -> str:
     """The simulation's chance for each offer in the price window (x['p_sim'], his typical game x['sim_mean']),
     using the game's blended margin and total for his team's expected points. Returns a note ('' if fine)."""
     from . import playersim as PS
-    try:
-        pj = PS.Projector()
-    except Exception as e:
-        return f"Player props: the simulation didn't run ({type(e).__name__}: {e})"
+    if pj is None:
+        pj, note = projector()
+        if pj is None:
+            return note
     groups = {}
     for x in ev:
         if x["stat"] in PS.COLS or x["stat"] in ("rr_yds", "td"):
@@ -847,6 +900,11 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
             notes.append(f"Player props: {len(checks)} price check(s) instead, from DraftKings' lines on ESPN "
                          f"({len(lines):,} lines; DraftKings' prices themselves weren't available)"
                          + (f"; {len(e3)} game(s) didn't load" if e3 else ""))
+            pj, sim_note = projector()  # the simulated player lines work from the lines alone
+            if pj is not None:
+                sim_lines(lines, {(d["home"], d["away"]): d for d in details if d.get("sport") == "nfl"}, ladders, pj)
+            elif sim_note:
+                notes.append(sim_note)
         except Exception as e:
             notes.append(f"Player props: price checks failed ({type(e).__name__}: {e})")
         return [], notes
@@ -858,7 +916,13 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
         if d.get("sport") == "nfl":
             byg[(d["home"], d["away"])] = d
     r = rules(cfg)
-    sim_note = add_sim([x for x in ev if r["min_odds"] - 1e-9 <= x["odds"] <= r["max_odds"] + 1e-9], byg)
+    pj, sim_note = projector()
+    if pj is not None:
+        sim_note = add_sim([x for x in ev if r["min_odds"] - 1e-9 <= x["odds"] <= r["max_odds"] + 1e-9], byg, pj)
+        try:  # every player's DraftKings lines, simulated (the game page's 'Simulated player lines')
+            sim_lines(offers, byg, ladders, pj)
+        except Exception as e:
+            sim_note = f"Player props: simulated lines failed ({type(e).__name__}: {e})"
     for x in ev:  # the simulation's veto (VETO): a side it gives 5-15 points less than Kalshi
         gap = (x["p_sim"] - x["p_mkt"]) if x.get("p_sim") is not None else None
         if not x["block"] and gap is not None and VETO[0] < gap <= VETO[1]:
