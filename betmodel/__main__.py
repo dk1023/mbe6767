@@ -593,17 +593,19 @@ def keys_cmd(args):
                 print(f"GitHub:       REJECTED ({st}) - check the key was copied exactly and the repo is 'yourname/reponame'")
             else:
                 # What THIS key may do (the repo's own 'push' flag is the account's, not the key's): two requests that
-                # GitHub refuses before doing anything. It checks the key's permission first (403 = not allowed),
-                # then the request itself (422 = allowed, but there's no such branch / no such encoding).
+                # GitHub turns down without doing anything. It checks the key's permission first (403 = not allowed),
+                # then the request itself (422 = allowed, but there's no such branch / no content to save).
                 run = gh("POST", "/actions/workflows/oddsea.yml/dispatches", {"ref": "oddsea-key-check-no-such-branch"})[0]
-                code = gh("POST", "/git/blobs", {"content": "", "encoding": "oddsea-key-check"})[0]
+                code = gh("POST", "/git/blobs", {})[0]
+                code_ok = code == 422 or 200 <= code < 300
                 owner, name = repo.split("/", 1)
                 can = ("start runs" if run == 422 else "NOT start runs (it needs Actions: Read and write)" if run == 403
                        else "start runs: not known yet (no workflow on GitHub; run the cloud setup)")
-                up = "upload code" if code == 422 else "NOT upload code (it needs Contents and Workflows: Read and write)"
+                up = ("upload code" if code_ok else "NOT upload code (it needs Contents and Workflows: Read and write)"
+                      if code in (403, 404) else f"upload code: not known (GitHub answered {code})")
                 print(f"GitHub:       OK - repo {info.get('full_name')}. This key can {can}, and can {up}."
                       f" Page: https://{owner.lower()}.github.io/{name}/")
-                if code != 422:
+                if code in (403, 404):
                     print("              To add them: github.com > Settings > Developer settings > Fine-grained tokens > "
                           "this key > Edit > Repository permissions: Contents and Workflows: Read and write > Update "
                           "(the key itself stays the same)")
