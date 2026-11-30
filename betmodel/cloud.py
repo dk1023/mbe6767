@@ -58,7 +58,10 @@ SETTINGS_KEYS = ("bankroll", "unit", "kelly_fraction", "max_stake_pct", "min_edg
 KINDS = {"run": "Running the model", "scores": "Updating scores and results", "history": "Rebuilding the model history"}
 # files uploaded as the code (never config.json, data/, snapshot/ or logs/)
 CODE = ("betmodel/*.py", "betmodel/*.json", "requirements.txt", "requirements-cloud.txt", "settings.json", "README.md",
-        ".gitignore", ".github/workflows/oddsea.yml", "config.example.json", "*.bat", "betmodel.cmd")
+        ".gitignore", ".github/workflows/oddsea*.yml", "config.example.json", "*.bat", "betmodel.cmd")
+NEXT_WORKFLOW = "oddsea-next.yml"  # waits, then starts the next model run (lined up by model runs before kickoffs)
+CHAIN_H = 6                        # a kickoff within this many hours lines up the next model run...
+CHAIN_WAIT = 18                    # ...this many minutes after this one
 # workflow step names as the progress display words them
 STEP_TEXT = {"Set up job": "Starting a GitHub computer", "Get the code": "Getting the code",
              "Decide what to run": "Getting ready", "Set up Python": "Setting up Python",
@@ -644,8 +647,31 @@ def _job(kind: str, rp: str, tk: str) -> None:
     except Exception as e:
         print(f"  ! couldn't refresh the saved source files: {e}")
     _keepalive()
+    if kind == "run":
+        _chain(res, rp, tk)
     _output("deploy", "true" if res is not None else "false")
     print(f"Done in {time.time() - t0:.0f}s")
+
+
+def _chain(res, rp: str, tk: str) -> None:
+    """Before kickoffs, line up the next model run CHAIN_WAIT minutes from now (GitHub skips most scheduled runs, so
+    this keeps prices fresh with the PC off). The waiting run replaces any earlier one, so only one is ever in line."""
+    if not in_actions() or res is None:
+        return
+    import pandas as pd
+    from . import engine, picks as PK
+    now = pd.Timestamp.now(tz="UTC").tz_localize(None)
+    soon = [d for d in res.games if not PK._started(d) and (ko := engine._ko_utc(d)) is not None
+            and now < ko <= now + pd.Timedelta(hours=CHAIN_H)]
+    if not soon:
+        print(f"Next run: none lined up (no kickoff within {CHAIN_H} hours)")
+        return
+    try:
+        _gh("POST", f"/repos/{rp}/actions/workflows/{NEXT_WORKFLOW}/dispatches", tk,
+            {"ref": _branch(rp, tk), "inputs": {"wait": str(CHAIN_WAIT)}})
+        print(f"Next run: lined up in about {CHAIN_WAIT} minutes ({len(soon)} game(s) kick off within {CHAIN_H} hours)")
+    except GitHubError as e:
+        print(f"  ! couldn't line up the next run: {e}")
 
 
 def job(kind: str) -> None:

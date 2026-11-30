@@ -394,10 +394,13 @@ Turn props off with `"props": false` in config.json.
 your PC sends DraftKings' prop prices to GitHub every 20 minutes while you're signed in (the *props sender*,
 a Windows scheduled task named "OddSea props"; double-click `props-sender.bat` to see it or turn it on or
 off), and the runs on GitHub use them while they're 30 minutes old or less. Those bet cards say how old
-DraftKings' price was, so check it's still the same or better before betting. With each send, when a game kicks
-off within 6 hours and the page's prices are over 15 minutes old, the PC also starts a model run on GitHub
-(unless one is already going), so prices stay fresh before games while the PC is on: GitHub skips most of its
-scheduled runs. Its log is `data/props_sender.log`.
+DraftKings' price was, so check it's still the same or better before betting.
+
+**Runs before kickoffs, PC on or off.** GitHub skips most of its scheduled runs, so each model run that finds a
+kickoff within 6 hours lines up the next one about 20 minutes later (the "OddSea next run" workflow waits 18
+minutes, then starts it; only the newest one waits, so runs never pile up). The PC is the backup: with each send,
+when a game is within 6 hours and the page's prices are over 25 minutes old (the chain broke), it starts a run
+itself unless one is already going. Its log is `data/props_sender.log`.
 
 **Price checks (PC off).** Without DraftKings' prices, ESPN still shows DraftKings' over/under lines. For
 yardage, attempt and completion lines (the ones DraftKings sets near even money), each line is priced with

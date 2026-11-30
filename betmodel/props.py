@@ -223,7 +223,8 @@ def send_dk() -> str:
 
 
 AUTO_RUN_H = 6     # with each send, the PC starts a model run on GitHub when a game kicks off within this many hours
-AUTO_RUN_MIN = 15  # ...and the page's prices are older than this (minutes): about a run every 20 minutes before games
+AUTO_RUN_MIN = 25  # ...and the page's prices are older than this (minutes). GitHub's runs line up the next one every
+#                    ~20 minutes before kickoffs (cloud._chain), so the PC is the backup for when that chain breaks
 
 
 def maybe_start_run() -> str:

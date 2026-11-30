@@ -1,0 +1,32 @@
+# OddSea: keeps the model running before kickoffs, with the PC off. GitHub starts only some scheduled runs, so a
+# model run that finds a kickoff within 6 hours starts this one: it waits (18 minutes by default), then starts the
+# next model run, which starts this again while games are near. Only the newest one waits (a newer one replaces
+# it), so there is never more than one in line, and any other model run in the meantime just restarts the wait.
+name: OddSea next run
+
+on:
+  workflow_dispatch:
+    inputs:
+      wait:
+        description: Minutes to wait before the next model run
+        default: "18"
+
+permissions:
+  actions: write               # start the model run
+
+concurrency:
+  group: oddsea-next
+  cancel-in-progress: true
+
+jobs:
+  next:
+    name: Wait, then start the next model run
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Wait
+        run: sleep $(( ${{ inputs.wait || '18' }} * 60 ))
+      - name: Start the model run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run oddsea.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" -f kind=run
