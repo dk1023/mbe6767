@@ -721,6 +721,10 @@ def props_cmd(args):
             msg = P.send_dk()
         except Exception as e:
             msg = f"failed: {type(e).__name__}: {e}"
+        try:  # then, near kickoffs, start a run on GitHub so the page's prices stay fresh (it uses these prices)
+            msg += "; " + P.maybe_start_run()
+        except Exception as e:
+            msg += f"; run not started: {type(e).__name__}: {e}"
         try:
             log.parent.mkdir(parents=True, exist_ok=True)
             old = log.read_text(encoding="utf-8").splitlines()[-200:] if log.exists() else []

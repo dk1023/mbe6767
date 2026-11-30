@@ -222,6 +222,54 @@ def send_dk() -> str:
     return f"Sent {len(offers):,} DraftKings prop prices to GitHub"
 
 
+AUTO_RUN_H = 6     # with each send, the PC starts a model run on GitHub when a game kicks off within this many hours
+AUTO_RUN_MIN = 15  # ...and the page's prices are older than this (minutes): about a run every 20 minutes before games
+
+
+def maybe_start_run() -> str:
+    """On the PC, after each props send: start a model run on GitHub when a game kicks off within AUTO_RUN_H hours
+    and the published prices are over AUTO_RUN_MIN minutes old, unless a run is already queued or going. GitHub
+    skips most scheduled runs; this keeps prices fresh before kickoffs while the PC is on (the run uses the prices
+    just sent). Returns what it did."""
+    from datetime import datetime, timedelta, timezone
+    from . import cloud
+    rp, tk = cloud.repo(), cloud.token()
+    if not (rp and tk):
+        return "no run: GitHub isn't set up on this PC"
+    st = cloud._site_status(rp)
+    if not st:
+        return "no run: the published page couldn't be read"
+    now = datetime.now(timezone.utc)
+    soon = sorted((ko, g.get("match") or "") for g in st.get("games") or []
+                  if g.get("st") == "pre" and (ko := cloud._parse_utc(g.get("ko"))) is not None
+                  and now < ko <= now + timedelta(hours=AUTO_RUN_H))
+    if not soon:
+        return f"no run: no kickoff within {AUTO_RUN_H} hours"
+    ran = cloud._parse_utc(st.get("ran_utc")) or cloud._parse_utc(st.get("built"))
+    age = None if ran is None else (now - ran).total_seconds() / 60
+    if age is not None and age < AUTO_RUN_MIN:
+        return f"no run: the page's prices are {age:.0f} min old"
+    state = Path(__file__).resolve().parent.parent / "data" / "autorun.json"
+    try:  # GitHub takes a few seconds to list a run it was just asked for: remember when this PC last asked
+        last = cloud._parse_utc(json.loads(state.read_text()).get("at"))
+    except (OSError, ValueError):
+        last = None
+    if last is not None and now - last < timedelta(minutes=AUTO_RUN_MIN):
+        return f"no run: this PC started one {(now - last).total_seconds() / 60:.0f} min ago"
+    if any(r.get("status") in ("queued", "in_progress", "waiting", "pending", "requested")
+           for r in cloud._runs(rp, tk)):
+        return "no run: one is already going on GitHub"
+    cloud.dispatch("run")
+    try:
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"at": now.strftime("%Y-%m-%dT%H:%M:%SZ")}))
+    except OSError:
+        pass
+    ko, match = soon[0]
+    return (f"started a run on GitHub (prices were {age:.0f} min old; {match} kicks off in "
+            f"{(ko - now).total_seconds() / 3600:.1f} h)")
+
+
 def _shared() -> tuple[list[dict], float | None]:
     """(offers, minutes old) from the newest prices the PC sent; no offers when there are none or they're stale."""
     import gzip
