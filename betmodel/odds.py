@@ -41,18 +41,23 @@ def devig(decimals, method: str = "shin") -> np.ndarray:
         return q / q.sum()
     if method == "additive":
         return q - (q.sum() - 1) / len(q)
+    s = q.sum()
+    if method in ("power", "shin") and s <= 1 + 1e-6:
+        return q / s  # no margin to remove (Kalshi's prices are already fair): the solvers below can't run
     if method == "power":
-        k = brentq(lambda k: np.sum(q ** k) - 1, 0.5, 3.0)
+        try:
+            k = brentq(lambda k: np.sum(q ** k) - 1, 0.5, 3.0)
+        except ValueError:
+            return q / s
         return q ** k
     if method == "shin":
-        n, s = len(q), q.sum()
-        if s <= 1:
-            return q / s
-
         def probs(z):
             return (np.sqrt(z ** 2 + 4 * (1 - z) * q ** 2 / s) - z) / (2 * (1 - z))
 
-        z = brentq(lambda z: probs(z).sum() - 1, 0.0, 0.4)
+        try:
+            z = brentq(lambda z: probs(z).sum() - 1, 0.0, 0.4)
+        except ValueError:  # no solution in range (a tiny or odd margin): fall back to proportional
+            return q / s
         p = probs(z)
         return p / p.sum()
     raise ValueError(method)

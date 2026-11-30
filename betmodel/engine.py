@@ -73,7 +73,16 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     sm = SoccerModel(SoccerParams(**tuned.get("soccer", {}).get("params", {}))).fit(df)
     details: list = []
     progress(0.63, "Pricing the NFL week: DraftKings vs the sharp price (Kalshi)")
-    nrows, ncands, sw = slate.nfl_slate(nm, g, None, cfg, details)
+    try:
+        nrows, ncands, sw = slate.nfl_slate(nm, g, None, cfg, details)
+    except Exception as e:  # keep the last run's NFL week rather than stopping the whole run
+        import traceback
+        traceback.print_exc()
+        details[:] = [d for d in details if d.get("sport") != "nfl"]
+        prev = load_last()
+        details += [d for d in (prev.games if prev else []) if d.get("sport") == "nfl"]
+        nrows, ncands, sw = pd.DataFrame(), [], (prev.nfl_week if prev else None)
+        notes.append(f"NFL pricing failed on this run ({type(e).__name__}: {e}); showing the NFL games from the last run")
     progress(0.72, "Injuries and lineups: FotMob + Fantasy Premier League")
     av = si.load(df, sm.teams, cfg["soccer_comps"], cfg["soccer_days"])
     progress(0.80, "Player ratings: adding new matches from FotMob, valuing lineups")
@@ -84,7 +93,21 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     except Exception as e:
         print(f"  ! lineup model unavailable ({e}); using the injury list instead")
     progress(0.86, "Pricing soccer matches")
-    srows, scands = slate.soccer_slate(sm, df, cfg["soccer_comps"], cfg["soccer_days"], av, cfg, details, lu_state)
+    n0 = len(details)
+    try:
+        srows, scands = slate.soccer_slate(sm, df, cfg["soccer_comps"], cfg["soccer_days"], av, cfg, details, lu_state)
+    except Exception as e:  # one bad price must not stop the whole run: keep the last run's soccer games instead
+        import traceback
+        traceback.print_exc()
+        del details[n0:]
+        srows, scands = pd.DataFrame(), []
+        prev = load_last()
+        kept = [d for d in (prev.games if prev else []) if d.get("sport") == "soccer"
+                and (_ko_utc(d) is None or _ko_utc(d) > pd.Timestamp.now(tz="UTC").tz_localize(None)
+                     - pd.Timedelta(hours=CARRY_H))]
+        details += kept
+        notes.append(f"Soccer pricing failed on this run ({type(e).__name__}: {e}); showing the {len(kept)} soccer "
+                     "games from the last run")
     n_carry = _carry_started(details, load_last())
     if n_carry:
         notes.append(f"Kept {n_carry} soccer game(s) under way or just finished, with their pre-kickoff numbers")
