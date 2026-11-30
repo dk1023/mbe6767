@@ -382,7 +382,8 @@ average (86 games since 2014), wind 15+ mph 1.5 under, and turf games 1 point ov
 in `tuned.json`). Live runs use the Open-Meteo forecast for the game hours, so expect a smaller effect than these
 tests (which used the weather that actually happened). It moves the prediction and the over/under prices, and
 (pick rule `weather_edges`, on) it counts in the price check too, so a big enough rain / wind / turf move on
-an NFL total can be a *recommended* bet; its card says so. Watch these bets' CLV vs Kalshi in the Pick tracker:
+an NFL total can be a *recommended* bet; its card says so. Those bets are capped at 1 unit (`weather_max_units`)
+because the adjustment was measured on actual weather and the bets use forecasts. Watch their CLV vs Kalshi in the Pick tracker:
 if forecast-based weather bets don't beat the close after a few dozen, turn the rule off (`"pick_rules":
 {"weather_edges": false}` in settings.json).
 

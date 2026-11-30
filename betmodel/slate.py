@@ -27,8 +27,10 @@ ROOT = Path(__file__).resolve().parent.parent
 #   min_prob_gap   the win chance must beat the price's break-even by at least this much (0.015 = 1.5 points)
 #   max_stale_min  skip when the sharp price is this many minutes older than the DraftKings / FanDuel price
 #   weather_edges  let the rain / wind / turf totals adjustment count in that price check (NFL totals)
+#   weather_max_units  stake cap for those weather bets (the adjustment was measured on actual weather, bets use
+#                  the forecast, so the model's chance on them is likely a bit high)
 PICK_RULES = {"price_only": True, "max_odds": {"nfl": 4.0, "soccer": 6.0}, "min_prob_gap": 0.015, "max_stale_min": 30,
-              "weather_edges": False}
+              "weather_edges": False, "weather_max_units": 1.0}
 DEFAULTS = {"bankroll": 1000, "unit": 10, "kelly_fraction": 0.25, "max_stake_pct": 0.03,
             "min_edge": {"soccer": 0.03, "nfl": 0.03},
             "soccer_comps": ["EPL", "LALIGA", "SERIEA", "UCL", "UEL"], "soccer_days": 3,
@@ -545,10 +547,13 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         elif started:
             row["final"] = "in progress"
         elif best and not best.get("block"):
+            units = units_for(best["model_prob"], best["odds"], cfg)
+            if best["market"] == "TOTAL" and k_adj and abs(t_adj) >= 0.5:  # a weather bet: stake capped (forecasts)
+                units = min(units, float(pick_rules(cfg).get("weather_max_units", 1.0)))
+                best["weather"] = round(float(t_adj), 1)
             cands.append({**best, "sport": "nfl", "comp": "NFL", "game_date": str(r.gameday),
                           "home": r.home_team, "away": r.away_team, "fair_odds": 1 / max(best["model_prob"], 1e-9),
-                          "stake": _stake(best["model_prob"], best["odds"], cfg),
-                              "units": units_for(best["model_prob"], best["odds"], cfg), "source": "auto"})
+                          "stake": round(units * cfg.get("unit", 10), 2), "units": units, "source": "auto"})
         rows.append(row)
         if details is not None:
             details.append(_nfl_detail(m, r, lv, mu, tau, mkt_mu, mkt_tau, mu_b, tau_b, md, td, hw, pm, ml_ref,
