@@ -496,7 +496,7 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         # enough forecast move can make the game's one recommended bet a total, like any other edge
         pr = pick_rules(cfg)
         h_ko = _hrs_to(ko)
-        wx_due = h_ko is None or h_ko <= float(pr.get("weather_hours") or 1e9)
+        wx_due = h_ko is None or 0 < h_ko <= float(pr.get("weather_hours") or 1e9)  # before kickoff only
         wx_min = float(pr.get("weather_min_pts") or 0.0)
         k_adj = t_bet if pr.get("weather_edges") and abs(t_bet) >= max(wx_min, 0.5) and wx_due else 0.0
         td_k = m.total_dist(mkt_tau + k_adj) if pd.notna(mkt_tau) else None
