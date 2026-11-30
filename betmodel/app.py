@@ -351,7 +351,7 @@ def _weather_note(d, b) -> str:
         out += (f" The rain and wind part ({kb:+.1f}) counts toward this bet's edge: forecast moves of 2+ points "
                 "beat the closing total 67% of the time in 2022-26 (63% in 2024-26)." if (kb < 0) == under else
                 f" Rain and wind ({kb:+.1f}) work against this bet; the price is good enough anyway.")
-    elif mn and abs(kw) >= mn and d.get("wx_hours"):
+    elif mn and abs(kw) >= mn and d.get("wx_hours") and not d.get("started"):
         out += (f" Rain and wind ({kw:+.1f}) start counting toward the bet {d['wx_hours']:.0f} hours before kickoff, "
                 "when the forecast is reliable; check back then.")
     return out
@@ -663,7 +663,7 @@ def weather_line(d):
         kw, mn = d.get("tau_wx") or 0.0, d.get("wx_min")
         if d.get("tau_bet"):
             txt += " Rain and wind count toward the bet."
-        elif mn and abs(kw) >= mn and d.get("wx_hours"):
+        elif mn and abs(kw) >= mn and d.get("wx_hours") and not d.get("started"):
             txt += f" Rain and wind ({kw:+.1f}) count toward the bet from {d['wx_hours']:.0f} h before kickoff."
     return ui.div(txt, class_="sub")
 
