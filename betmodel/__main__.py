@@ -541,6 +541,23 @@ def keys_cmd(args):
     from . import slate
     path = slate.ROOT / "config.json"
     conf = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else dict(slate.DEFAULTS)
+    if args.action == "enter":  # keys.bat: asks for each key WITHOUT showing it, so the window is safe to copy or share
+        import getpass
+        print("Paste each value and press Enter (right-click or Ctrl+V pastes). Press Enter on its own to skip one\n"
+              "and keep what's already saved. Only the GitHub key is needed; the last two are optional.\n"
+              "Keys don't show while you paste - that's on purpose, so this window is safe to copy or share.\n")
+        for field, label, secret in (("github_token", "GitHub key for this PC (Contents, Actions, Workflows)", True),
+                                     ("github_repo", "GitHub repo as yourname/reponame", False),
+                                     ("odds_api_key", "The Odds API key - optional, not used", True),
+                                     ("api_football_key", "API-Football key - optional", True)):
+            cur = conf.get(field) or ""
+            keep = (f" [Enter keeps {cur}]" if not secret else " [Enter keeps the saved one]") if cur else ""
+            v = (getpass.getpass(f"{label}{keep}: ") if secret else input(f"{label}{keep}: ")).strip()
+            if v:
+                conf[field] = v
+                print(f"    saved ({len(v)} characters)" if secret else "    saved")
+        path.write_text(json.dumps(conf, indent=2), encoding="utf-8")
+        print("\nTesting (these checks do not use up any of your free quota)...\n")
     if args.action in ("set", "save"):
         if args.which not in KEY_FIELDS or not args.key:
             raise SystemExit("Usage: betmodel keys set github YOURKEY   |   betmodel keys set repo yourname/reponame")
@@ -712,7 +729,7 @@ def main(argv=None):
     p.set_defaults(fn=app_cmd)
 
     p = sp.add_parser("keys", help="save / test keys (only the GitHub key is needed)")
-    p.add_argument("action", nargs="?", default="check", choices=["check", "set", "save"])
+    p.add_argument("action", nargs="?", default="check", choices=["check", "enter", "set", "save"])
     p.add_argument("which", nargs="?", help="github | repo | odds | apifootball")
     p.add_argument("key", nargs="?")
     p.set_defaults(fn=keys_cmd)

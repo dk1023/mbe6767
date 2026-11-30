@@ -190,13 +190,16 @@ def dk_offers() -> tuple[list[dict], list[str]]:
         except Exception as e:
             return [], f"{STATS[stat][0]} ({kind}): {type(e).__name__}: {e}"
     now = pd.Timestamp.now(tz="UTC").tz_localize(None)
-    out, errs = [], []
+    first, err = one(jobs[0])
+    if err and "403" in err:  # DraftKings turns this computer away (it does GitHub's servers): don't keep asking
+        return [], [err]
+    out, errs = list(first), [err] if err else []
     with ThreadPoolExecutor(4) as ex:
-        for rows, err in ex.map(one, jobs):
-            out += [r for r in rows if r["kickoff"] is not None and r["kickoff"] > now]
+        for rows, err in ex.map(one, jobs[1:]):
+            out += rows
             if err:
                 errs.append(err)
-    return out, errs
+    return [r for r in out if r["kickoff"] is not None and r["kickoff"] > now], errs
 
 
 def _split_teams(s: str):
@@ -585,6 +588,9 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
     from . import slate
     offers, e1 = dk_offers()
     if not offers:
+        if e1 and "403" in e1[0]:
+            return [], ["Player props: not priced on this run. DraftKings' prop feed turns this computer away (403 "
+                        "Forbidden); it does that to GitHub's servers but answers your PC."]
         return [], [f"Player props: DraftKings listed none on this run" + (f" ({e1[0]})" if e1 else "")]
     ladders, e2 = kalshi_ladders()
     inj = injured(raw_injuries)
