@@ -220,7 +220,8 @@ def _prediction_row(d: dict, ran_at) -> dict:
         pass
     if d["sport"] == "nfl":
         row.update(model_margin=d["mu_model"], market_margin=d.get("mu_market"), model_total=d["tau_model"],
-                   market_total=d.get("tau_market"), p_home=d["win_model"], m_home=d.get("win_market"))
+                   market_total=d.get("tau_market"), p_home=d["win_model"], m_home=d.get("win_market"),
+                   total_adj=d.get("tau_adj"))
     else:
         pm, ps = d["p_model"], d.get("sharp_1x2") or [None] * 3
         row.update(p_home=pm[0], p_draw=pm[1], p_away=pm[2], m_home=ps[0], m_draw=ps[1], m_away=ps[2],

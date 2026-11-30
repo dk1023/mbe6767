@@ -7,6 +7,8 @@
   "nfl": {
     "params": {"ridge": 1.0, "ridge_qb": 0.05, "season_decay": 0.5, "w_epa": 0.1, "w_market": 0.7, "w_result": 0.2, "xi": 0.005, "ridge_inj": 3.0},
     "spread_blend_w": 0.1,
-    "total_blend_w": 0.15
+    "total_blend_w": 0.15,
+    "totals_adj": {"_note": "points added to the market-based total (situations.py): rain = mm/h at kickoff (max 3), windy = (mph - 7)/10, turf = 1 off grass. Fitted on 2014-26 closing totals; walk-forward it improved totals in 2018-22 and 2023-26.",
+                   "rain": -2.35, "windy": -1.52, "turf": 1.26}
   }
 }

@@ -69,6 +69,8 @@ ODDS_EXTRA = {"kickoff": "TEXT", "hrs": "REAL", "updated": "TEXT", "p_fair": "RE
 # Kalshi closing price for a bet: kclose = its fair chance at Kalshi's last pre-kickoff price,
 # kclv = expected profit per 1 staked at that chance (closing-line value vs a sharp close)
 KALSHI_EXTRA = {"kclv": "REAL", "kclose": "REAL", "kgraded_at": "TEXT"}
+# NFL: the rain / wind / turf points added to the total before the game (situations.py)
+PRED_EXTRA = {"total_adj": "REAL"}
 _migrated = False
 
 
@@ -78,7 +80,8 @@ def connect() -> sqlite3.Connection:
     con = sqlite3.connect(DB_PATH)
     con.executescript(SCHEMA)
     if not _migrated:
-        for table, cols in (("odds", {**ODDS_EXTRA, **KALSHI_EXTRA}), ("picks", KALSHI_EXTRA)):
+        for table, cols in (("odds", {**ODDS_EXTRA, **KALSHI_EXTRA}), ("picks", KALSHI_EXTRA),
+                            ("predictions", PRED_EXTRA)):
             have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
             for c, t in cols.items():
                 if c not in have:
@@ -178,7 +181,7 @@ def save_odds(rows: list[dict]) -> None:
 # ------------------------------------------------------------------ predictions (model vs result)
 PRED_COLS = ["sport", "comp", "game_date", "home", "away", "kickoff", "predicted_at", "model_margin", "market_margin",
              "model_total", "market_total", "p_home", "p_draw", "p_away", "m_home", "m_draw", "m_away",
-             "xg_home", "xg_away", "home_score", "away_score", "state", "espn_id"]
+             "xg_home", "xg_away", "home_score", "away_score", "state", "espn_id", "total_adj"]
 
 
 def save_prediction(p: dict) -> None:

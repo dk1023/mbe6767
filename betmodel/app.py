@@ -298,7 +298,8 @@ def game_prediction(d, blend: bool = True):
     if d["sport"] == "nfl":
         mu, tau, p = d.get("mu_model"), d.get("tau_model"), d.get("win_model")
         if blend:
-            mu, tau, p = R.blend_nfl(mu, tau, p, d.get("mu_market"), d.get("tau_market"), d.get("win_market"))
+            mu, tau, p = R.blend_nfl(mu, tau, p, d.get("mu_market"), d.get("tau_market"), d.get("win_market"),
+                                     d.get("tau_adj"))
         return R.predict_nfl(d["home"], d["away"], mu, tau, p, names, key=key)
     p3, target = d.get("p_model"), None
     if blend:
@@ -615,8 +616,17 @@ def weather_line(d):
         txt = "Outdoors: no forecast yet, average conditions assumed."
     else:
         t = f", {w['temp']:.0f}°F" if w.get("temp") is not None else ""
-        txt = (f"Weather at kickoff: wind {w['wind']:.0f} mph{t}. "
-               f"Effect on the model's total: {w['pts']:+.1f} pts.")
+        rain = w.get("precip")
+        r_txt = (", dry" if rain is not None and rain < 0.1 else
+                 f", rain {rain:.1f} mm/h" if rain is not None else "")
+        snow = ", snow" if (w.get("snow") or 0) > 0.1 else ""
+        txt = f"Weather at kickoff: wind {w['wind']:.0f} mph{t}{r_txt}{snow}."
+    adj = d.get("tau_adj")
+    if adj is not None and abs(adj) >= 0.05:
+        why = [x for x, on in (("rain", (w.get("precip") or 0) >= 0.05), ("wind", (w.get("wind") or 0) > 7),
+                                ("turf", w.get("turf"))) if on]
+        txt += (f" Total {adj:+.1f} pts for {', '.join(why) or 'conditions'}: the closing total has under-priced "
+                "these since 2014.")
     return ui.div(txt, class_="sub")
 
 

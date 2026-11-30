@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -25,7 +26,9 @@ ROOT = Path(__file__).resolve().parent.parent
 #   max_odds       no prices longer than this (decimal; 4.0 = +300): longshot edges are mostly de-vig noise
 #   min_prob_gap   the win chance must beat the price's break-even by at least this much (0.015 = 1.5 points)
 #   max_stale_min  skip when the sharp price is this many minutes older than the DraftKings / FanDuel price
-PICK_RULES = {"price_only": True, "max_odds": {"nfl": 4.0, "soccer": 6.0}, "min_prob_gap": 0.015, "max_stale_min": 30}
+#   weather_edges  let the rain / wind / turf totals adjustment count in that price check (NFL totals)
+PICK_RULES = {"price_only": True, "max_odds": {"nfl": 4.0, "soccer": 6.0}, "min_prob_gap": 0.015, "max_stale_min": 30,
+              "weather_edges": False}
 DEFAULTS = {"bankroll": 1000, "unit": 10, "kelly_fraction": 0.25, "max_stake_pct": 0.03,
             "min_edge": {"soccer": 0.03, "nfl": 0.03},
             "soccer_comps": ["EPL", "LALIGA", "SERIEA", "UCL", "UEL"], "soccer_days": 3,
@@ -408,10 +411,17 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         except Exception:
             ko = pd.Timestamp(r.gameday) + pd.Timedelta(hours=17)
         roof = getattr(r, "roof", None)
+        precip = snow = None
         if pd.notna(getattr(r, "wind", np.nan)):  # already played: observed conditions
             wind, temp = float(r.wind), float(r.temp) if pd.notna(r.temp) else None
         else:
-            wind, temp = weather.kickoff_wind(r.home_team, ko, roof, bool(r.neutral))
+            wx = weather.kickoff_weather(r.home_team, ko, roof, bool(r.neutral))
+            wind, temp, precip, snow = wx["wind"], wx["temp"], wx["precip"], wx["snow"]
+        # rain, wind and turf the closing total under-prices (situations.py); only before kickoff, from the forecast
+        from . import situations
+        sit = situations.features(SimpleNamespace(**{**r._asdict(), "wind": wind, "temp": temp, "precip": precip,
+                                                     "snow": snow}))
+        t_adj = situations.totals_adjustment(sit) if pd.isna(r.result) else 0.0
         ih, ia = m.game_injuries(r, "home"), m.game_injuries(r, "away")
         mu, tau = m.expected(r.home_team, r.away_team, r.neutral,
                              (r.home_rest - r.away_rest) if pd.notna(r.home_rest) else 0, r.home_backup, r.away_backup,
@@ -456,7 +466,7 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
                 offers += [("ML", "H", None, O.parse_odds(r.home_moneyline), "consensus"),
                            ("ML", "A", None, O.parse_odds(r.away_moneyline), "consensus")]
         mu_b = ws * mu + (1 - ws) * mkt_mu if pd.notna(mkt_mu) else mu
-        tau_b = wt * tau + (1 - wt) * mkt_tau if pd.notna(mkt_tau) else tau
+        tau_b = (wt * tau + (1 - wt) * mkt_tau if pd.notna(mkt_tau) else tau) + t_adj
         md, td = m.margin_dist(mu_b), m.total_dist(tau_b)
         # moneyline: anchor on the sharp moneyline itself (spread->win conversions overrate big dogs),
         # pooled with the model's own win probability at the backtest weight
@@ -472,7 +482,10 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         hl = 1 - hw
         # the sharp market's own numbers (no model), to check that an edge comes from the price
         md_k = m.margin_dist(mkt_mu) if pd.notna(mkt_mu) else None
-        td_k = m.total_dist(mkt_tau) if pd.notna(mkt_tau) else None
+        # with pick rule weather_edges on, the sharp total is weather-adjusted too, so a rain / wind / turf edge
+        # can pass the price check (off by default: the adjustment is tested on observed weather, used on forecasts)
+        k_adj = t_adj if pick_rules(cfg).get("weather_edges") else 0.0
+        td_k = m.total_dist(mkt_tau + k_adj) if pd.notna(mkt_tau) else None
         started = ko < pd.Timestamp.now(tz="UTC").tz_localize(None)
         upd = (lv or {}).get("updated") or {}
         sharp_bk = {k: odds_api.sharp(lv[k])[0] for k in ("spreads", "totals", "h2h")} if lv else {}
@@ -541,7 +554,9 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
             details.append(_nfl_detail(m, r, lv, mu, tau, mkt_mu, mkt_tau, mu_b, tau_b, md, td, hw, pm, ml_ref,
                                        ih, ia, inj_pts, best, ko, started, cfg))
             details[-1]["weather"] = {"roof": roof if isinstance(roof, str) else "retractable/unknown",
-                                      "wind": wind, "temp": temp, "pts": 2 * m.weather_points(roof, wind)}
+                                      "wind": wind, "temp": temp, "precip": precip, "snow": snow,
+                                      "turf": bool(sit.get("turf")), "pts": 2 * m.weather_points(roof, wind)}
+            details[-1]["tau_adj"] = float(t_adj)
             add_view_probs(m, details[-1])
     _log_prices(price_rows, kalshi_rows)
     return pd.DataFrame(rows), cands, (season, wk)

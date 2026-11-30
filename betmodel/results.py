@@ -133,12 +133,15 @@ def blend_weights() -> tuple[float, float, float]:
             t.get("soccer", {}).get("blend_w", 0.05))
 
 
-def blend_nfl(mu, tau, p, mk_mu, mk_tau, mk_p):
-    """The model's margin, total and home win chance blended with the market's (each kept as is without one).
+def blend_nfl(mu, tau, p, mk_mu, mk_tau, mk_p, tau_adj=None):
+    """The model's margin, total and home win chance blended with the market's (each kept as is without one),
+    plus the rain / wind / turf points the market under-prices on the total (situations.py).
     On 2,388 past games the blend was as accurate as the closing line and clearly better than the model alone."""
     ws, wt, _ = blend_weights()
     mu_b = ws * float(mu) + (1 - ws) * float(mk_mu) if _ok(mu) and _ok(mk_mu) else mu
     tau_b = wt * float(tau) + (1 - wt) * float(mk_tau) if _ok(tau) and _ok(mk_tau) else tau
+    if _ok(tau_b) and _ok(tau_adj):
+        tau_b = float(tau_b) + float(tau_adj)
     p_b = float(O.pool([float(p), 1 - float(p)], [float(mk_p), 1 - float(mk_p)], ws)[0]) if _ok(p) and _ok(mk_p) else p
     return mu_b, tau_b, p_b
 
@@ -203,7 +206,7 @@ def best_bets() -> pd.DataFrame:
     d["u1"] = np.where(d["status"] == "won", d["odds"] - 1, np.where(d["status"] == "lost", -1.0, 0.0))
     p = db.predictions()
     cols = ["model_margin", "market_margin", "model_total", "market_total", "p_home", "p_draw", "p_away", "m_home",
-            "m_draw", "m_away", "xg_home", "xg_away", "home_score", "away_score"]
+            "m_draw", "m_away", "xg_home", "xg_away", "home_score", "away_score", "total_adj"]
     if len(p):
         d = d.merge(p[["sport", "home", "away", "game_date", "kickoff", *cols]],
                     on=["sport", "home", "away", "game_date"], how="left")
@@ -240,7 +243,8 @@ def row_prediction(r, blend: bool = True) -> dict | None:
     if r.sport == "nfl":
         mu, tau, p = r.model_margin, r.model_total, r.p_home
         if blend:
-            mu, tau, p = blend_nfl(mu, tau, p, r.market_margin, getattr(r, "market_total", None), r.m_home)
+            mu, tau, p = blend_nfl(mu, tau, p, r.market_margin, getattr(r, "market_total", None), r.m_home,
+                                   getattr(r, "total_adj", None))
         return predict_nfl(r.home, r.away, mu, tau, p, key=key)
     p3, target = [r.p_home, r.p_draw, r.p_away], None
     if blend:
