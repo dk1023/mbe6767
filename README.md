@@ -407,9 +407,12 @@ aren't tracked, because no price was seen.
 pulled toward his position's usual numbers when he has few) give his typical game, scaled to this game's
 expected score. That is played out in 20,000 simulated games: his team's score in each one moves his volume,
 and his own game-to-game spread does the rest. The game page and bet cards show its chance and his typical
-game beside Kalshi's price, and each NFL game page's "Simulated player lines" plays out every player's
-DraftKings lines: "From the model's 20,000 simulated games: Bryce Young's passing yards were over 237.5 in 39%
-of them (average 228). Kalshi: 49%." Tested on 43,908 Kalshi props settled this season (simulated only from games
+game beside Kalshi's price. Each NFL game page's **Player props** board lists every player's DraftKings lines,
+sportsbook style: both prices, the simulation's pick (the side it favours, its chance, fair price and how often
+the over hit in the sims), and Kalshi's chance and value for that side. BET marks a line that passes the Kalshi
+price check (the only props tracked); CHECK, when no DraftKings price was seen, is the price to look for. Bets to
+take adds **Sim picks**: the simulation's side where Kalshi agrees and DraftKings' price has value by Kalshi's
+chance. They clear no minimum edge, so they're like leans: small stakes at most, not tracked. Tested on 43,908 Kalshi props settled this season (simulated only from games
 before each one): on its own it's well behind Kalshi (log-loss 0.503 vs 0.462), and blended in it added
 nothing (weeks 9-13: 0.45763 vs 0.45760). But when it gave a side 5 to 15 points less than Kalshi did, that
 side came in about 2 points below Kalshi's price, in both halves of the season (-2.2 and -2.6). So the
