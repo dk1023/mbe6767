@@ -774,7 +774,7 @@ def sim_lines(rows: list[dict], games: dict, ladders: dict, pj) -> int:
         got = pj.chances(pn, team, stat, sorted(ks), pts, seed=zlib.crc32(f"{h}|{a}|{pn}|{stat}".encode()))
         if got is None:
             continue
-        ch, mean, games_seen = got
+        ch, mean, games_seen, med = got
         hist = pj.player(pn, team)
         pos = str(hist["position"].iloc[-1]) if hist is not None and len(hist) else ""
         lad = ladders.get((h, a, stat, pn))
@@ -783,7 +783,7 @@ def sim_lines(rows: list[dict], games: dict, ladders: dict, pj) -> int:
             pr = price.get((h, a, pn, team, stat, k), {})
             out.setdefault((h, a), []).append({
                 "player": o["player"], "team": team, "pos": pos, "stat": stat, "line": k - 0.5, "k": k,
-                "kind": o.get("kind"), "p_over": ch.get(k), "mean": mean, "games": games_seen,
+                "kind": o.get("kind"), "p_over": ch.get(k), "mean": mean, "median": med, "games": games_seen,
                 "kalshi": kal[0] if kal else None, "over_odds": pr.get("OVER"), "under_odds": pr.get("UNDER")})
     n = 0
     for (h, a), xs in out.items():
@@ -815,12 +815,12 @@ def add_sim(ev: list[dict], games: dict, pj=None) -> str:
         got = pj.chances(pn, team, stat, sorted({x["k"] for x in xs}), pts, seed=zlib.crc32(f"{h}|{a}|{pn}|{stat}".encode()))
         if got is None:
             continue
-        ch, mean, _ = got
+        ch, mean, _, med = got
         for x in xs:
             p = ch.get(x["k"])
             if p is not None:
                 x["p_sim"] = p if x["side"] == "OVER" else 1 - p
-                x["sim_mean"] = mean
+                x["sim_mean"], x["sim_median"] = mean, med
     return ""
 
 
@@ -866,9 +866,9 @@ def why(p: dict) -> str:
         src = p.get("src") or ""
         seen = (f" DraftKings' price was {src}: check it's still {O.to_american(p['odds'])} or better."
                 if src and src != "DraftKings" else "")
-        sim = (f" The simulation gives it {p['p_sim']:.0%}" + (f" (his typical game here: {p['sim_mean']:.0f} {stat})"
-                                                               if p.get("sim_mean") is not None and p.get("stat") != "td"
-                                                               else "") + "."
+        mid = p.get("sim_median") if p.get("sim_median") is not None else p.get("sim_mean")
+        sim = (f" The simulation gives it {p['p_sim']:.0%}" + (f" (his middle game here: {mid:.0f} {stat})"
+                                                               if mid is not None and p.get("stat") != "td" else "") + "."
                if p.get("p_sim") is not None else "")
         return (f"Kalshi prices this at {raw if raw is not None else kp:.1%}{read}{bias}{worse}. DraftKings' "
                 f"{O.to_american(p['odds'])} needs {need:.1%}: edge {p['edge']:+.1%}.{med_txt}{sim}{seen}")
@@ -970,7 +970,7 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
                           "kref": json.dumps(x["kref"]), "player": x["player"], "stat": x["stat"], "side": x["side"],
                           "kind": x["kind"], "p_raw": x["p_raw"], "p_mkt": x["p_mkt"], "p_lo": x["p_lo"],
                           "edge_lo": x["edge_lo"], "kmedian": x["kmedian"], "team": x["team"], "src": src,
-                          "p_sim": x.get("p_sim"), "sim_mean": x.get("sim_mean")})
+                          "p_sim": x.get("p_sim"), "sim_mean": x.get("sim_mean"), "sim_median": x.get("sim_median")})
             x["rec"] = True
         # the game page: prices that could be bets (inside the price window), recommended first, then best edge
         page = [x for x in shown if r["min_odds"] - 1e-9 <= x["odds"] <= r["max_odds"] + 1e-9]

@@ -60,7 +60,8 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     if not up.empty:
         season = int(up["season"].min())
         week = int(up[up["season"] == season]["week"].min())
-        ids = [e["espn_id"] for e in espn_games if e["comp"] == "NFL"]
+        # injury reports from games still to be played (a finished game's report is last week's news)
+        ids = [e["espn_id"] for e in espn_games if e["comp"] == "NFL" and e.get("state") == "pre"]
         try:
             live = espn.nfl_injuries(ids)
             raw_inj = live

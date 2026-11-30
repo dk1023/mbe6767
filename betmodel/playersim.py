@@ -84,9 +84,10 @@ def typical(hist: pd.DataFrame, stat: str, team_pts_hist: np.ndarray | None, pos
 
 
 def simulate(mean: float, cv: float, stat: str, team_pts: float, ks, seed: int = 0, n: int = N_SIMS,
-             team_draws: np.ndarray | None = None) -> dict:
-    """{k: chance he gets at least k} from n simulated games. team_draws: his team's score in each simulated game
-    (else drawn around team_pts)."""
+             team_draws: np.ndarray | None = None) -> tuple[dict, float]:
+    """({k: chance he gets at least k}, his median: the middle simulated game) from n simulated games. team_draws:
+    his team's score in each simulated game (else drawn around team_pts). Yards are skewed (a few big games pull
+    the average up), so the median, not the average, says which side of a line most games land on."""
     rng = np.random.default_rng(seed)
     t = team_draws if team_draws is not None else np.clip(rng.normal(team_pts, TEAM_SD, n), 0, None)
     mu = mean * (np.clip(t, 3, None) / 22.5) ** ELASTIC.get(stat, 0.5)
@@ -99,7 +100,7 @@ def simulate(mean: float, cv: float, stat: str, team_pts: float, ks, seed: int =
         shape = 1 / cv ** 2
         y = rng.gamma(shape, mu / shape)
         y = np.round(y)
-    return {int(k): float((y >= k).mean()) for k in ks}
+    return {int(k): float((y >= k).mean()) for k in ks}, float(np.median(y))
 
 
 def team_points(mu: float, tau: float, home: bool) -> float:
@@ -136,7 +137,8 @@ class Projector:
 
     def chances(self, pn: str, team: str, stat: str, ks, team_pts: float, before_order: int | None = None,
                 seed: int = 0, n: int = N_SIMS):
-        """({k: chance}, his typical game at this game's score, games seen) or None when he has too few games."""
+        """({k: chance}, his average at this game's score, games seen, his median in the simulated games) or None
+        when he has too few games."""
         h = self.player(pn, team, before_order)
         if h is None or len(h) < 2:
             return None
@@ -148,5 +150,5 @@ class Projector:
         mean, cv, games = t
         if mean <= 0:
             return None
-        ch = simulate(mean, cv, stat, team_pts, ks, seed=seed, n=n)
-        return ch, mean * (team_pts / 22.5) ** ELASTIC.get(stat, 0.5), games
+        ch, med = simulate(mean, cv, stat, team_pts, ks, seed=seed, n=n)
+        return ch, mean * (team_pts / 22.5) ** ELASTIC.get(stat, 0.5), games, med

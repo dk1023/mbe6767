@@ -65,15 +65,22 @@ def day_key(d):
     return (t.date() if t is not None else pd.Timestamp(d["date"]).date())
 
 
+NFL_LOGO = "https://a.espncdn.com/i/teamlogos/nfl/500/{}.png"  # ESPN's own logo files, by its team code
+NFL_ESPN_CODE = {"LA": "lar", "WAS": "wsh"}                     # nflverse -> ESPN where they differ
+
+
 def team_meta(d, side):
     e = d.get("espn") or {}
     if d["sport"] == "nfl":
         name = e.get(f"{side}_short") or d[side]
         abbr = d[side]
+        # a game the run's ESPN window didn't include (earlier in the week) still gets its team's logo
+        lg = e.get(f"{side}_logo") or NFL_LOGO.format(NFL_ESPN_CODE.get(abbr, str(abbr).lower()))
     else:
         name = e.get(f"{side}_display") or d[side]
         abbr = d[side]
-    return {"name": name, "abbr": abbr, "logo": e.get(f"{side}_logo"), "rec": e.get(f"{side}_record") or "",
+        lg = e.get(f"{side}_logo")
+    return {"name": name, "abbr": abbr, "logo": lg, "rec": e.get(f"{side}_record") or "",
             "score": e.get(f"{side}_score")}
 
 
@@ -849,6 +856,15 @@ def _avg(x) -> str:
     return f"{x['mean']:.0f}" if x["mean"] >= 10 else f"{x['mean']:.1f}"
 
 
+def _mid_avg(x) -> str:
+    """'sim median 63 · avg 70': the middle simulated game says which side most games land on; yards are skewed,
+    so the average sits above it (a few big games pull it up)."""
+    if x["stat"] == "td" or x.get("median") is None:
+        return f"sim avg {_avg(x)}"
+    med = x["median"]
+    return f"sim median {med:.0f} · avg {_avg(x)}"
+
+
 def _bet_keys(d) -> set:
     return {(x["player"], x["stat"], "YES" if x["stat"] == "td" else x["side"], round(float(x["line"]), 1))
             for x in d.get("props") or [] if x.get("rec")}
@@ -884,7 +900,7 @@ def props_board(d):
                    ui.span(f"CHECK {amer(checks[key]['need'])}", class_="kchip lean") if key in checks else None)
             body.append(ui.tags.tr(
                 ui.tags.td(_stat_label(x) + ("" if x["stat"] == "td" else f" {x['line']:g}"),
-                           ui.tags.small(f"sim avg {_avg(x)}")),
+                           ui.tags.small(_mid_avg(x))),
                 ui.tags.td(*dk_txt, style="white-space:nowrap"),
                 ui.tags.td(ui.span(s["side"], class_="kchip lean"), ui.tags.b(f" {s['chance']:.0%} "), tag,
                            ui.tags.small(f"fair {amer(1 / max(s['chance'], 1e-9))} · {sims}"),
@@ -895,7 +911,10 @@ def props_board(d):
         ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Sim pick · Kalshi")])),
         ui.tags.tbody(*body), class_="bk props"),
         ui.div(f"Sim pick: the side the model's {n} simulated games favour, with its chance and fair price (each "
-               "player's earlier games, scaled to this game's expected score). Kalshi: its chance for that same side; "
+               "player's earlier games, scaled to this game's expected score). The pick follows the median, his middle "
+               "simulated game, not the average: yards are lopsided (a few big games pull the average up), so a "
+               "player can average more than the line and still finish under it in most games. Kalshi: its chance for "
+               "that same side; "
                "value is DraftKings' price at Kalshi's chance (its over bias taken out). BET: the line also beats "
                "Kalshi's price by your minimum edge with every rule passing; those are the only props tracked. "
                "CHECK: no DraftKings price was seen, so that's the price to look for in the app. On this season's "
