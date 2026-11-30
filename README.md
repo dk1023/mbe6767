@@ -380,8 +380,11 @@ money comes from the recommended bets, where DraftKings is out of line with Kals
 average (86 games since 2014), wind 15+ mph 1.5 under, and turf games 1 point over. The total now gets
 -2.35 points per mm/h of rain, -1.5 per 10 mph of wind above 7, and +1.3 on turf (`situations.py`, coefficients
 in `tuned.json`). Live runs use the Open-Meteo forecast for the game hours, so expect a smaller effect than these
-tests (which used the weather that actually happened). It moves the prediction and the over/under prices; it only
-creates a *recommended* bet if pick rule `weather_edges` is on.
+tests (which used the weather that actually happened). It moves the prediction and the over/under prices, and
+(pick rule `weather_edges`, on) it counts in the price check too, so a big enough rain / wind / turf move on
+an NFL total can be a *recommended* bet; its card says so. Watch these bets' CLV vs Kalshi in the Pick tracker:
+if forecast-based weather bets don't beat the close after a few dozen, turn the rule off (`"pick_rules":
+{"weather_edges": false}` in settings.json).
 
 One more honest check: choosing the NFL model/market blend weights on 2019-23 and testing on 2024-26
 showed the model adds essentially nothing to the *closing* line (spread error 12.403 closing line

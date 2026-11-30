@@ -330,8 +330,31 @@ def pred_value(d):
                          class_="v"), alone)
 
 
+def _weather_note(d, b) -> str:
+    """NFL totals: the rain / wind / turf points added to the total, in words ('' when none)."""
+    adj = d.get("tau_adj")
+    if d.get("sport") != "nfl" or b.get("market") != "TOTAL" or adj is None or abs(adj) < 0.5:
+        return ""
+    w = d.get("weather") or {}
+    parts = []
+    if (w.get("precip") or 0) >= 0.05:
+        parts.append(f"rain {w['precip']:.1f} mm/h")
+    if (w.get("wind") or 0) > 7:
+        parts.append(f"{w['wind']:.0f} mph wind")
+    if w.get("turf"):
+        parts.append("turf")
+    return (f" Weather: {' and '.join(parts) or 'conditions'} move the total {adj:+.1f} pts; the closing total has "
+            "under-priced this since 2014.")
+
+
 def why_text(d, b, kind) -> str:
-    """One plain sentence on why this is the bet: the model alone vs the books vs what the price needs."""
+    """One plain sentence on why this is the bet: the model alone vs the books vs what the price needs (plus the
+    weather on NFL totals)."""
+    out = _why_text(d, b, kind)
+    return out + _weather_note(d, b) if out else out
+
+
+def _why_text(d, b, kind) -> str:
     from . import picks as PK
     v = PK.bet_views(d, b)
     if v is None:
