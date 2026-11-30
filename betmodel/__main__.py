@@ -540,20 +540,20 @@ def keys_cmd(args):
     import urllib.request
     from . import slate
     path = slate.ROOT / "config.json"
-    conf = json.loads(path.read_text()) if path.exists() else dict(slate.DEFAULTS)
+    conf = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else dict(slate.DEFAULTS)
     if args.action in ("set", "save"):
         if args.which not in KEY_FIELDS or not args.key:
-            raise SystemExit("Usage: betmodel keys set odds YOURKEY   |   betmodel keys set apifootball YOURKEY")
+            raise SystemExit("Usage: betmodel keys set github YOURKEY   |   betmodel keys set repo yourname/reponame")
         conf[KEY_FIELDS[args.which]] = args.key.strip()
-        path.write_text(json.dumps(conf, indent=2))
+        path.write_text(json.dumps(conf, indent=2), encoding="utf-8")
         print(f"Saved {args.which} key to {path.name}.")
         if args.action == "save":  # used by keys.bat, which checks once at the end
             return
         print("Checking it...\n")
-    # ---- check both keys
+    # ---- check the keys
     k = conf.get("odds_api_key") or ""
     if not k:
-        print("Odds API:     no key set   (betmodel keys set odds YOURKEY)")
+        print("Odds API:     no key - not needed (the odds are free: DraftKings via ESPN, Kalshi as the sharp price)")
     else:
         try:
             url = f"https://api.the-odds-api.com/v4/sports?apiKey={k}"  # free call, uses no credits
@@ -564,8 +564,9 @@ def keys_cmd(args):
             from .odds_api import SPORT_KEYS
             want = ["NFL", "EPL", "LALIGA", "SERIEA", "UCL", "UEL"]
             in_season = [c for c in want if SPORT_KEYS[c] in have]
-            print(f"Odds API:     OK - {left} credits left this month ({used} used). "
-                  f"In season now: {', '.join(in_season) or 'none'}")
+            print(f"Odds API:     key OK ({left} credits left this month) - "
+                  + ("in use (odds_source is odds_api)" if conf.get("odds_source") == "odds_api" else
+                     "saved but not used: the odds are free, so no credits are spent"))
         except urllib.error.HTTPError as e:
             print(f"Odds API:     REJECTED ({e.code}) - check the key was copied exactly")
         except Exception as e:
@@ -573,7 +574,7 @@ def keys_cmd(args):
     # GitHub Pages (snapshot page you can open with the PC off)
     tok, repo = conf.get("github_token") or "", conf.get("github_repo") or ""
     if not (tok and repo):
-        print("GitHub:       not set up  (optional - lets you view the latest run from anywhere)")
+        print("GitHub:       not set up - needed to run the model on GitHub (phone page, automatic runs)")
     else:
         try:
             req = urllib.request.Request(f"https://api.github.com/repos/{repo}", headers={
@@ -584,7 +585,7 @@ def keys_cmd(args):
             print(f"GitHub:       OK - repo {info.get('full_name')} ({'can upload' if can_write else 'NO upload permission'})."
                   f" Page: https://{owner.lower()}.github.io/{name}/")
             if not info.get("has_pages"):
-                print("              Turn on Pages: repo Settings > Pages > Deploy from branch > main / (root) > Save")
+                print("              Turn on Pages: repo Settings > Pages > Source: GitHub Actions")
         except urllib.error.HTTPError as e:
             print(f"GitHub:       REJECTED ({e.code}) - check the token and that the repo is 'yourname/reponame'")
         except Exception as e:
@@ -609,7 +610,7 @@ def keys_cmd(args):
         probe = af(f"injuries?league=39&season={season}&date={today:%Y-%m-%d}")
         if probe.get("errors"):
             print(f"              current season NOT available on this plan: {probe['errors']}")
-            print("              -> the model keeps working; soccer injuries fall back to FPL (Premier League only)")
+            print("              -> not needed: FotMob already covers injuries and lineups in all five competitions")
             return
         print(f"              season {season}: injuries and lineups available")
     except urllib.error.HTTPError as e:
@@ -662,9 +663,9 @@ def main(argv=None):
     p.add_argument("--no-publish", action="store_true", help="never upload the phone page from this copy (testing)")
     p.set_defaults(fn=app_cmd)
 
-    p = sp.add_parser("keys", help="save / test API keys")
+    p = sp.add_parser("keys", help="save / test keys (only the GitHub key is needed)")
     p.add_argument("action", nargs="?", default="check", choices=["check", "set", "save"])
-    p.add_argument("which", nargs="?", help="odds | apifootball")
+    p.add_argument("which", nargs="?", help="github | repo | odds | apifootball")
     p.add_argument("key", nargs="?")
     p.set_defaults(fn=keys_cmd)
 

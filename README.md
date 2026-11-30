@@ -226,12 +226,16 @@ rounded to the nearest half unit, from 0.5u to 3u.
 `run.bat` and `picks.bat` still work if you prefer the text version. Settings live in
 **`config.json`**: unit, bankroll, minimum edge, leagues, and the two optional API keys below.
 
-### Optional free keys (recommended)
+### Keys: only the GitHub one is needed
+
+The odds, injuries, lineups and weather are all free without keys. The GitHub key only lets the model run
+on GitHub (the phone page's Run button and its automatic runs). `keys.bat` asks for it first; the two keys
+below are optional and off by default, so press Enter to skip them.
 
 | Key in `config.json` | What it adds | Sign up |
 |---|---|---|
 | `odds_api_key` | **Not used by default.** Odds are free (DraftKings via ESPN, Kalshi as the sharp price). To switch back to The Odds API (DraftKings, FanDuel, Pinnacle with update times; ~13 credits a run), add `"odds_source": "odds_api"` to config.json. | the-odds-api.com, free plan 500 credits/month |
-| `api_football_key` | Injuries for La Liga, Serie A, UCL, UEL, and **confirmed lineups** about an hour before kickoff. Without it, soccer injuries cover the Premier League only (via FPL). | dashboard.api-football.com, free plan 100 requests/day (the code caps itself at 90) |
+| `api_football_key` | A second source of injuries and confirmed lineups for La Liga, Serie A, UCL and UEL. FotMob already covers all five competitions for free, and the free plan usually doesn't include the current season, so it rarely adds anything. | dashboard.api-football.com, free plan 100 requests/day (the code caps itself at 90) |
 
 To add keys, double-click **`keys.bat`**, paste each key, and it tests them without using any
 quota. From a terminal: `.\betmodel.cmd keys set odds YOURKEY`, then `.\betmodel.cmd keys` to re-check.
