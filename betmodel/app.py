@@ -123,7 +123,7 @@ def status_bar(r):
         chips.append(ui.span("Scores ", ui.tags.b(pd.Timestamp(sc).strftime("%a %I:%M %p").replace(" 0", " ")),
                              " · free", class_="schip"))
     chips.append(ui.span(ui.tags.b(str(len(r.games))), " games", class_="schip"))
-    n = len(r.recommended)
+    n = len(engine.bettable(r))
     chips.append(ui.span(ui.tags.b(str(n)), " bet recommended" if n == 1 else " bets recommended",
                          class_="schip hl" if n else "schip"))
     if r.credits_left is not None:
@@ -330,6 +330,12 @@ def pred_value(d):
                          class_="v"), alone)
 
 
+def _kicked(d) -> bool:
+    """The game has kicked off (by the clock or ESPN), whenever its numbers were worked out."""
+    from . import picks as PK
+    return PK._started(d)
+
+
 def _weather_note(d, b) -> str:
     """NFL totals: the rain / wind / turf points added to the total, in words ('' when none)."""
     adj = d.get("tau_adj")
@@ -351,7 +357,7 @@ def _weather_note(d, b) -> str:
         out += (f" The rain and wind part ({kb:+.1f}) counts toward this bet's edge: forecast moves of 2+ points "
                 "beat the closing total 67% of the time in 2022-26 (63% in 2024-26)." if (kb < 0) == under else
                 f" Rain and wind ({kb:+.1f}) work against this bet; the price is good enough anyway.")
-    elif mn and abs(kw) >= mn and d.get("wx_hours") and not d.get("started"):
+    elif mn and abs(kw) >= mn and d.get("wx_hours") and not _kicked(d):
         out += (f" Rain and wind ({kw:+.1f}) start counting toward the bet {d['wx_hours']:.0f} hours before kickoff, "
                 "when the forecast is reliable; check back then.")
     return out
@@ -521,8 +527,8 @@ def all_bets_table(games, onclick_for, unit, ran_at=None):
         st = (d.get("espn") or {}).get("state")
         if not d.get("final") and st not in ("in", "post"):
             return True
-        k = _kick_utc(d)
-        return k is not None and ran is not None and k > ran and now - k < pd.Timedelta(hours=30)
+        k = _kick_utc(d)  # started / finished: kept for a day when its bet was priced before kickoff
+        return k is not None and engine.priced_before_kickoff(d) and now - k < pd.Timedelta(hours=30)
     items = [(i, d) for i, d in enumerate(games) if keep(d)]
     items.sort(key=lambda x: (_kick_utc(x[1]) if _kick_utc(x[1]) is not None else pd.Timestamp(x[1]["date"])))
     for i, d in items:
@@ -663,7 +669,7 @@ def weather_line(d):
         kw, mn = d.get("tau_wx") or 0.0, d.get("wx_min")
         if d.get("tau_bet"):
             txt += " Rain and wind count toward the bet."
-        elif mn and abs(kw) >= mn and d.get("wx_hours") and not d.get("started"):
+        elif mn and abs(kw) >= mn and d.get("wx_hours") and not _kicked(d):
             txt += f" Rain and wind ({kw:+.1f}) count toward the bet from {d['wx_hours']:.0f} h before kickoff."
     return ui.div(txt, class_="sub")
 
@@ -1202,14 +1208,15 @@ def server(input, output, session):
         every = all_bets_table(r.games, lambda i, d: f"bmActive({i}); " + click("goto_game", engine.game_id(d)) + OPEN,
                                unit, r.ran_at)
         gidx = {engine.game_id(x): j for j, x in enumerate(r.games)}
-        if not r.recommended:
+        recs = engine.bettable(r)  # a recommendation whose game has kicked off stays on its game card
+        if not recs:
             c = slate.user_config()
             return ui.div(ui.div(ui.h4("No bets clear the bar right now"),
                                  ui.p(f"Nothing beats the sharp price by the minimum edge (NFL {c['min_edge']['nfl']:.0%}, "
                                       f"soccer {c['min_edge']['soccer']:.0%}). That's normal. The model's best bet on "
                                       "every game is listed below anyway."), class_="empty"), every)
         cards = []
-        for p in r.recommended:
+        for p in recs:
             is_new = engine._key(p) in r.new_ids
             match = f"{p['away']} @ {p['home']}" if p["sport"] == "nfl" else f"{p['home']} v {p['away']}"
             units = p.get("units") or p["stake"] / unit

@@ -75,6 +75,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     progress(0.63, "Pricing the NFL week: DraftKings vs the sharp price (Kalshi)")
     try:
         nrows, ncands, sw = slate.nfl_slate(nm, g, None, cfg, details)
+        _stamp(details)
     except Exception as e:  # keep the last run's NFL week rather than stopping the whole run
         import traceback
         traceback.print_exc()
@@ -96,6 +97,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     n0 = len(details)
     try:
         srows, scands = slate.soccer_slate(sm, df, cfg["soccer_comps"], cfg["soccer_days"], av, cfg, details, lu_state)
+        _stamp(details[n0:])
     except Exception as e:  # one bad price must not stop the whole run: keep the last run's soccer games instead
         import traceback
         traceback.print_exc()
@@ -110,7 +112,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
                      "games from the last run")
     n_carry = _carry_started(details, load_last())
     if n_carry:
-        notes.append(f"Kept {n_carry} soccer game(s) under way or just finished, with their pre-kickoff numbers")
+        notes.append(f"Kept the pre-kickoff prediction and bet for {n_carry} game(s) under way or finished")
     _attach_espn(details, espn_games, sm.teams)
     progress(0.90, "Grading finished picks")
     settled = picks.settle(df, g, espn_games, _espn_index(details))
@@ -156,7 +158,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
 
 
 LAST_RUN = Path(__file__).resolve().parent.parent / "data" / "last_run.pkl"
-CARRY_H = 8  # hours after kickoff a soccer game stays on the pages once the new slate no longer prices it
+CARRY_H = 36  # hours after kickoff a soccer game stays on the pages once the new slate no longer prices it
 
 
 def _ko_utc(d: dict):
@@ -168,22 +170,74 @@ def _ko_utc(d: dict):
     return t.tz_convert("UTC").tz_localize(None) if t.tzinfo is not None else t
 
 
+def _utc_now() -> pd.Timestamp:
+    return pd.Timestamp.now(tz="UTC").tz_localize(None)
+
+
+def priced_before_kickoff(d: dict) -> bool:
+    """True when a game's numbers (prediction, prices, bet) were worked out before it kicked off: `pregame`, set
+    when the record was priced. Records from before Nov 30 2026 have neither it nor `priced_at`; for those,
+    `started` says whether the run came after kickoff."""
+    if "pregame" in d:
+        return bool(d["pregame"])
+    pa = d.get("priced_at")
+    if pa is None:
+        return not d.get("started")
+    ko = _ko_utc(d)
+    return ko is None or pd.Timestamp(pa) < ko
+
+
+def bettable(res: "RunResult") -> list:
+    """The run's recommended bets that can still be placed (their game hasn't kicked off). A started game's
+    recommendation stays on its game card with its live / final result."""
+    games = {game_id(d): d for d in res.games}
+    return [p for p in res.recommended
+            if not ((d := games.get(f"{p['sport']}|{p['home']}|{p['away']}")) is not None and picks._started(d))]
+
+
+def _stamp(details: list) -> None:
+    """Mark records priced just now, and whether that was before their kickoff."""
+    now = _utc_now()
+    for d in details:
+        d.setdefault("priced_at", now)
+        d.setdefault("pregame", priced_before_kickoff(d))
+
+
+def _gkey(d: dict) -> tuple:
+    return d["sport"], d["home"], d["away"], pd.Timestamp(d["date"]).strftime("%Y-%m-%d")
+
+
 def _carry_started(details: list, prev, hours: float = CARRY_H) -> int:
-    """A soccer game drops out of the new slate once it kicks off (the slate prices only games still to start).
-    Keep it from the previous run, with the numbers and bet the model had before kickoff, until `hours` after
-    kickoff, so the pages show it live and then final. (NFL games stay in their week's slate anyway.)"""
+    """From kickoff on, a game keeps the prediction, prices and bet it had BEFORE kickoff. A run during or after
+    the game would otherwise re-price it with in-game prices (and, once it's final, with a model that has seen
+    the result), so its bet would vanish and its prediction change. For every game that has kicked off, the
+    previous run's pre-kickoff record replaces the new one (NFL games stay in their week's slate; soccer games
+    drop out of the new slate at kickoff and are kept until `hours` after it). A game first seen after kickoff
+    has no honest pre-game record and stays as priced ('the game had started when the model ran')."""
     if prev is None:
         return 0
-    have = {(d["sport"], d["home"], d["away"]) for d in details}
-    now = pd.Timestamp.now(tz="UTC").tz_localize(None)
-    n = 0
+    now = _utc_now()
+    old = {}
     for d in prev.games:
-        if d.get("sport") != "soccer" or (d["sport"], d["home"], d["away"]) in have:
-            continue
+        if priced_before_kickoff(d):
+            d.setdefault("pregame", True)  # (records from before this rule are judged by `started`, once)
+            old[_gkey(d)] = d
+    n = 0
+    for i, d in enumerate(details):  # kicked off and re-priced this run: swap in the pre-kickoff record
         ko = _ko_utc(d)
-        if ko is not None and now - pd.Timedelta(hours=hours) <= ko <= now:
+        k = _gkey(d)
+        if ko is None or ko > now or priced_before_kickoff(d) or k not in old:
+            continue
+        keep = old.pop(k)
+        if d.get("final"):
+            keep["final"] = d["final"]  # the result itself is news worth keeping
+        details[i] = keep
+        n += 1
+    have = {_gkey(d) for d in details}
+    for k, d in old.items():  # soccer games that left the slate at kickoff
+        ko = _ko_utc(d)
+        if d.get("sport") == "soccer" and k not in have and ko is not None and now - pd.Timedelta(hours=hours) <= ko <= now:
             details.append(d)
-            have.add((d["sport"], d["home"], d["away"]))
             n += 1
     return n
 

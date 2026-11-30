@@ -184,6 +184,13 @@ The **Results** tab (in the app and on the phone page) shows one bet per finishe
   in green (hit) or red (miss) with the 1-unit profit, a running total, and what the model and the
   books expected
 
+Running the model during games is safe: from kickoff on, every game keeps the prediction, prices and bet it
+had before kickoff (the last run before it), so the game cards show the pre-game call with its live score and
+then HIT / MISS, instead of re-pricing the game with in-game prices. Soccer games stay on the Games tab for 36
+hours after kickoff; NFL games stay for their week. "Bets to take" only lists bets you can still place; a
+started game's recommendation stays on its game card. A game the model first saw after kickoff has no
+pre-game record, so it shows no bet.
+
 Predictions are frozen at kickoff (by the kickoff time, not just ESPN's state). A game that had already
 started when the model ran never counts, so the record can't be flattered. (Until Nov 30 2026 the first run
 after kickoff could overwrite a prediction with in-game prices, and finished games could be re-predicted days

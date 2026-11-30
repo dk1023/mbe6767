@@ -448,7 +448,7 @@ def live_data(res: engine.RunResult) -> list[dict]:
                     "sport": d["sport"], "home": d["home"], "away": d["away"],
                     "match": f"{d['away']} @ {d['home']}" if d["sport"] == "nfl" else f"{d['home']} v {d['away']}",
                     "bet": bet, "pred": pr["result"] if pr else None, "predtxt": pr["text"] if pr else "",
-                    "priced": bool(ko is not None and ko > ran)})
+                    "priced": bool(ko is not None and engine.priced_before_kickoff(d))})
     return out
 
 
@@ -496,7 +496,7 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
     # recommended bets
     idx = {engine.game_id(d): i for i, d in enumerate(games)}
     cards = []
-    for p in res.recommended:
+    for p in engine.bettable(res):  # a recommendation whose game has kicked off stays on its game card
         units = p.get("units") or p["stake"] / unit
         match = f"{p['away']} @ {p['home']}" if p["sport"] == "nfl" else f"{p['home']} v {p['away']}"
         gi = idx.get(f"{p['sport']}|{p['home']}|{p['away']}")
@@ -550,7 +550,7 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
     ran = res.ran_at.strftime("%a %d %b, %I:%M %p").replace(", 0", ", ")
     sc = getattr(res, "scores_at", None)
     sc_txt = sc.strftime("%a %I:%M %p").replace(" 0", " ") if sc is not None else "as of the run"
-    nrec = len(res.recommended)
+    nrec = len(engine.bettable(res))
     run_btn = tags.button(HTML(PLAY_SVG), tags.span("Run"), id="osrun", type="button", class_="run-btn",
                           onclick="OSRun.tap()", title="Run the model on GitHub now (about a minute)") if rp else None
     if rp:
