@@ -669,14 +669,71 @@ def pricelog_cmd(args):
     print(pricelog.text_report())
 
 
+SENDER_TASK = "OddSea props"
+
+
+def _props_sender(state: str) -> str:
+    """The Windows scheduled task that sends DraftKings' prop prices to GitHub every 20 minutes while you're signed
+    in (no window: pythonw). on | off | status."""
+    import subprocess
+    from . import slate
+    if state == "off":
+        r = subprocess.run(["schtasks", "/Delete", "/TN", SENDER_TASK, "/F"], capture_output=True, text=True)
+        return "Props sender turned off." if r.returncode == 0 else "The props sender wasn't on."
+    if state == "on":
+        exe = Path(sys.executable)
+        w = exe.with_name("pythonw.exe")
+        exe = w if w.exists() else exe
+        root = str(slate.ROOT)
+        ps = (f"$a = New-ScheduledTaskAction -Execute '{exe}' -Argument '-m betmodel -q props send' "
+              f"-WorkingDirectory '{root}'; "
+              "$t = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval "
+              "(New-TimeSpan -Minutes 20); "
+              "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable "
+              "-ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew; "
+              f"Register-ScheduledTask -TaskName '{SENDER_TASK}' -Action $a -Trigger $t -Settings $s -Force "
+              "-Description 'OddSea: sends DraftKings prop prices to GitHub every 20 minutes (DraftKings refuses "
+              "GitHub''s servers). Turn off: props-sender.bat' | Out-Null")
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True)
+        if r.returncode != 0:
+            return "Couldn't set up the props sender: " + (r.stderr or r.stdout).strip()[:300]
+        return ("Props sender on: every 20 minutes while you're signed in to this PC, it sends DraftKings' prop "
+                "prices to GitHub (first send in about a minute).")
+    r = subprocess.run(["powershell", "-NoProfile", "-Command",
+                        f"$t = Get-ScheduledTask -TaskName '{SENDER_TASK}' -ErrorAction SilentlyContinue; "
+                        "if ($t) { $i = $t | Get-ScheduledTaskInfo; "
+                        "'on; last ran ' + $i.LastRunTime + ' (result ' + $i.LastTaskResult + '), next ' + $i.NextRunTime }"
+                        " else { 'off' }"], capture_output=True, text=True)
+    log = slate.ROOT / "data" / "props_sender.log"
+    last = log.read_text(encoding="utf-8").strip().splitlines()[-1] if log.exists() else "nothing sent yet"
+    return f"Props sender: {r.stdout.strip() or 'off'}\nLast send: {last}"
+
+
 def props_cmd(args):
     """NFL player props right now: DraftKings' prices against Kalshi's (nothing logged), or refit the over bias."""
     from . import nfl_injuries, odds as O, props as P, slate
     if args.action == "calibrate":
         print(P.recalibrate(force=True) or "nothing to refit")
         return
+    if args.action == "send":  # the props sender (Windows Task Scheduler, every 20 minutes): logged, never raises
+        log = slate.ROOT / "data" / "props_sender.log"
+        try:
+            msg = P.send_dk()
+        except Exception as e:
+            msg = f"failed: {type(e).__name__}: {e}"
+        try:
+            log.parent.mkdir(parents=True, exist_ok=True)
+            old = log.read_text(encoding="utf-8").splitlines()[-200:] if log.exists() else []
+            log.write_text("\n".join(old + [f"{pd.Timestamp.now():%Y-%m-%d %H:%M}  {msg}"]) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+        print(msg)
+        return
+    if args.action == "sender":
+        print(_props_sender(args.state))
+        return
     c = cfg()
-    offers, e1 = P.dk_offers()
+    offers, e1, _ = P.dk_offers(shared=False)
     lad, e2 = P.kalshi_ladders()
     ev = P.evaluate(offers, lad, c, P.injured(nfl_injuries.RAW))
     r = P.rules(c)
@@ -702,8 +759,10 @@ def main(argv=None):
     p.add_argument("--nfl-only", action="store_true"); p.add_argument("--soccer-only", action="store_true")
     p.set_defaults(fn=daily)
 
-    p = sp.add_parser("props", help="NFL player props now: DraftKings vs Kalshi (show), or refit Kalshi's over bias")
-    p.add_argument("action", nargs="?", default="show", choices=["show", "calibrate"])
+    p = sp.add_parser("props", help="NFL player props now: DraftKings vs Kalshi (show); calibrate; send (prices to "
+                                    "GitHub); sender on|off|status (every 20 minutes)")
+    p.add_argument("action", nargs="?", default="show", choices=["show", "calibrate", "send", "sender"])
+    p.add_argument("state", nargs="?", default="status", choices=["on", "off", "status"])
     p.add_argument("--top", type=int, default=25)
     p.set_defaults(fn=props_cmd)
 

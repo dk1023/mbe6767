@@ -174,7 +174,88 @@ def _parse_dk(js: dict, stat: str, kind: str) -> list[dict]:
     return out
 
 
-def dk_offers() -> tuple[list[dict], list[str]]:
+SHARED = "dkprops"     # release file: DraftKings' prop prices sent from the PC (DraftKings refuses GitHub's servers)
+SHARED_MAX_MIN = 30    # GitHub's runs use the PC's prices only while they're this fresh
+SHARED_COLS = ["stat", "kind", "player", "team", "home", "away", "kickoff", "k", "side", "odds"]
+
+
+def dk_offers(shared: bool = True) -> tuple[list[dict], list[str], str]:
+    """(offers, problems, where they came from). Straight from DraftKings when it answers; when it turns this computer
+    away (it does GitHub's servers), the prices the PC sent in the last SHARED_MAX_MIN minutes."""
+    offers, errs = _dk_direct()
+    if offers or not shared or not (errs and "403" in errs[0]):
+        return offers, errs, "DraftKings" if offers else ""
+    try:
+        got, age = _shared()
+    except Exception as e:
+        return [], errs + [f"the prices from your PC didn't load ({type(e).__name__}: {e})"], ""
+    if got:
+        return got, [], f"sent from your PC {age:.0f} min before this run"
+    return [], errs + ([f"your PC last sent prices {age:.0f} min before this run" if age is not None
+                        else "your PC hasn't sent any prices yet"]), ""
+
+
+def send_dk() -> str:
+    """On the PC: read DraftKings' NFL prop prices and put them on GitHub (the release that carries OddSea's data),
+    for the runs there. Every 20 minutes while the PC is on (props sender)."""
+    import gzip
+    import shutil
+    import tempfile
+    from . import cloud
+    rp, tk = cloud.repo(), cloud.token()
+    if not (rp and tk):
+        return "GitHub isn't set up on this PC (keys.bat)"
+    offers, errs = _dk_direct()
+    if not offers:
+        return "DraftKings listed no props" + (f" ({errs[0]})" if errs else "")
+    now = pd.Timestamp.now(tz="UTC")
+    body = {"at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "cols": SHARED_COLS,
+            "rows": [[str(o[c]) if c == "kickoff" else o[c] for c in SHARED_COLS] for o in offers]}
+    tmp = Path(tempfile.mkdtemp(prefix="oddsea-props-"))
+    try:
+        p = tmp / f"{SHARED}-{now:%Y%m%dT%H%M%SZ}.json.gz"
+        p.write_bytes(gzip.compress(json.dumps(body, separators=(",", ":")).encode()))
+        cloud._upload(cloud._ensure_release(rp, tk), p, tk)
+        cloud._prune_assets(rp, SHARED, 2, tk)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    return f"Sent {len(offers):,} DraftKings prop prices to GitHub"
+
+
+def _shared() -> tuple[list[dict], float | None]:
+    """(offers, minutes old) from the newest prices the PC sent; no offers when there are none or they're stale."""
+    import gzip
+    import shutil
+    import tempfile
+    from . import cloud
+    rp, tk = cloud.repo(), cloud.token()
+    a = cloud._assets(cloud._release(rp, tk), SHARED) if rp else []
+    if not a:
+        return [], None
+    t = cloud._asset_time(a[0])
+    age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(t)).total_seconds() / 60 if t else None
+    if age is None or age > SHARED_MAX_MIN:
+        return [], age
+    tmp = Path(tempfile.mkdtemp(prefix="oddsea-props-"))
+    try:
+        f = tmp / a[0]["name"]
+        cloud._download(a[0], f, tk)
+        body = json.loads(gzip.decompress(f.read_bytes()))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    now = pd.Timestamp.now(tz="UTC").tz_localize(None)
+    out = []
+    for row in body.get("rows") or []:
+        o = dict(zip(body.get("cols") or SHARED_COLS, row))
+        o["kickoff"] = _ko(o.get("kickoff"))
+        if o["kickoff"] is None or o["kickoff"] <= now:
+            continue
+        o.update(pn=norm(o["player"]), k=int(o["k"]), line=int(o["k"]) - 0.5, odds=float(o["odds"]), book="draftkings")
+        out.append(o)
+    return out, age
+
+
+def _dk_direct() -> tuple[list[dict], list[str]]:
     """Every DraftKings NFL player-prop price it lists for games that haven't started, as 'at least k' offers."""
     jobs = []
     for stat, (_, _, cat, ou, ms, _, _) in STATS.items():
@@ -573,8 +654,11 @@ def why(p: dict) -> str:
         med_txt = (f" Kalshi's prices put his median near {med:.0f} {stat}." if med is not None and p.get("stat") != "td"
                    else "")
         worse = f"; still {lo:.1%} at the worse side of its bid/ask" if lo is not None else ""
+        src = p.get("src") or ""
+        seen = (f" DraftKings' price was {src}: check it's still {O.to_american(p['odds'])} or better."
+                if src and src != "DraftKings" else "")
         return (f"Kalshi prices this at {raw if raw is not None else kp:.1%}{read}{bias}{worse}. DraftKings' "
-                f"{O.to_american(p['odds'])} needs {need:.1%}: edge {p['edge']:+.1%}.{med_txt}")
+                f"{O.to_american(p['odds'])} needs {need:.1%}: edge {p['edge']:+.1%}.{med_txt}{seen}")
     except Exception:
         return ""
 
@@ -586,11 +670,12 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
     if not enabled(cfg):
         return [], []
     from . import slate
-    offers, e1 = dk_offers()
+    offers, e1, src = dk_offers()
     if not offers:
         if e1 and "403" in e1[0]:
-            return [], ["Player props: not priced on this run. DraftKings' prop feed turns this computer away (403 "
-                        "Forbidden); it does that to GitHub's servers but answers your PC."]
+            why_not = e1[-1] if len(e1) > 1 else "your PC hasn't sent any prices yet"
+            return [], [f"Player props: not priced on this run. DraftKings' prop feed turns GitHub's servers away, and "
+                        f"{why_not} (it sends them every 20 minutes while it's on)."]
         return [], [f"Player props: DraftKings listed none on this run" + (f" ({e1[0]})" if e1 else "")]
     ladders, e2 = kalshi_ladders()
     inj = injured(raw_injuries)
@@ -636,7 +721,7 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
                           "stake": round(units * unit, 2), "units": units, "source": "auto",
                           "kref": json.dumps(x["kref"]), "player": x["player"], "stat": x["stat"], "side": x["side"],
                           "kind": x["kind"], "p_raw": x["p_raw"], "p_mkt": x["p_mkt"], "p_lo": x["p_lo"],
-                          "edge_lo": x["edge_lo"], "kmedian": x["kmedian"], "team": x["team"]})
+                          "edge_lo": x["edge_lo"], "kmedian": x["kmedian"], "team": x["team"], "src": src})
             x["rec"] = True
         # the game page: prices that could be bets (inside the price window), recommended first, then best edge
         page = [x for x in shown if r["min_odds"] - 1e-9 <= x["odds"] <= r["max_odds"] + 1e-9]
@@ -658,7 +743,8 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
     except Exception as e:
         print(f"  ! prop price log: {e}")
     priced = sum(1 for x in ev)
-    notes = [f"Player props: {len(offers):,} DraftKings prices, {priced:,} priced by Kalshi, "
+    from_pc = f" ({src})" if src and src != "DraftKings" else ""
+    notes = [f"Player props: {len(offers):,} DraftKings prices{from_pc}, {priced:,} priced by Kalshi, "
              f"{len(cands)} clear the bar"]
     if e1 or e2:
         notes.append("Player props: some lists didn't load (" + "; ".join((e1 + e2)[:3]) + ")")
