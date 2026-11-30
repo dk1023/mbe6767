@@ -394,8 +394,25 @@ Turn props off with `"props": false` in config.json.
 your PC sends DraftKings' prop prices to GitHub every 20 minutes while you're signed in (the *props sender*,
 a Windows scheduled task named "OddSea props"; double-click `props-sender.bat` to see it or turn it on or
 off), and the runs on GitHub use them while they're 30 minutes old or less. Those bet cards say how old
-DraftKings' price was, so check it's still the same or better before betting. With the PC off, the runs on
-GitHub price no props, and their notes say so.
+DraftKings' price was, so check it's still the same or better before betting.
+
+**Price checks (PC off).** Without DraftKings' prices, ESPN still shows DraftKings' over/under lines. For
+yardage, attempt and completion lines (the ones DraftKings sets near even money), each line is priced with
+Kalshi's ladder and turned into the price DraftKings must pay for every rule above to pass: "Baker Mayfield
+under 29.5 pass attempts: bet at -112 or better". Bets to take and the game pages list the likeliest ones;
+check the price in the DraftKings app and bet only that exact line at that price or better. Price checks
+aren't tracked, because no price was seen.
+
+**The player simulation.** Each player's earlier games (this season and last, recent ones counting more,
+pulled toward his position's usual numbers when he has few) give his typical game, scaled to this game's
+expected score. That is played out in 20,000 simulated games: his team's score in each one moves his volume,
+and his own game-to-game spread does the rest. The game page and bet cards show its chance and his typical
+game beside Kalshi's price. Tested on 43,908 Kalshi props settled this season (simulated only from games
+before each one): on its own it's well behind Kalshi (log-loss 0.503 vs 0.462), and blended in it added
+nothing (weeks 9-13: 0.45763 vs 0.45760). But when it gave a side 5 to 15 points less than Kalshi did, that
+side came in about 2 points below Kalshi's price, in both halves of the season (-2.2 and -2.6). So the
+simulation can veto a prop in that band; it never creates one. Bigger disagreements showed nothing (it
+doesn't know about injuries or role changes), so they don't veto.
 
 **Price log.** Every run saves every book's pre-game price with the edge the model saw (about 300 prices
 a run). **Kalshi closing prices:** on the first run or free score update after kickoff, each logged
