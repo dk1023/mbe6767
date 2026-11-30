@@ -93,7 +93,8 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         note = props.recalibrate()  # Kalshi's over bias, refitted weekly from newly settled games
         if note:
             notes.append(note)
-        pcands, pnotes = props.nfl_props(details, cfg, raw_inj if raw_inj is not None else nfl_injuries.RAW)
+        pcands, pnotes = props.nfl_props(details, cfg, raw_inj if raw_inj is not None else nfl_injuries.RAW,
+                                         espn_games)
         notes += pnotes
     except Exception as e:
         import traceback

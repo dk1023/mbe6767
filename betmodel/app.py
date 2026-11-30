@@ -819,9 +819,48 @@ def nfl_detail(d, unit):
                   props_section(d), margins, inj, note, class_="detail")
 
 
+CHECKS_NOTE = ("DraftKings' prop prices weren't available on this run: its feed turns GitHub's servers away, and your "
+               "PC sends them only while it's on. ESPN still shows DraftKings' lines, so these are the lines where "
+               "Kalshi's price says DraftKings' usual price could be a bet. Open the prop in the DraftKings app and bet "
+               "it only on this exact line, at this price or better. Price checks aren't tracked.")
+
+
+def _k_txt(x) -> str:
+    raw, adj = x.get("p_raw"), x["p_mkt"]
+    return f"{raw:.1%}" + (f" → {adj:.1%}" if raw is not None and abs(raw - adj) >= 0.0005 else "")
+
+
+def price_checks_block(games):
+    """Bets to take: the run's player-prop price checks (when there were no DraftKings prices), likeliest first."""
+    rows = sorted(((x["need"], d, x) for d in games if d.get("sport") == "nfl" and not _kicked(d)
+                   for x in d.get("prop_checks") or []), key=lambda t: t[0])
+    if not rows:
+        return None
+    body = [ui.tags.tr(ui.tags.td(f"{d['away']} @ {d['home']}", ui.tags.small(when(d))),
+                       ui.tags.td(ui.tags.b(PR.describe(x)), ui.tags.small(x.get("team") or "")),
+                       ui.tags.td(ui.tags.b(f"{amer(need)} or better"), ui.tags.small(f"Kalshi {_k_txt(x)}")))
+            for need, d, x in rows[:12]]
+    return ui.div(ui.h6("Price checks: player props to check in the DraftKings app"), ui.tags.table(
+        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Game", "Prop", "Bet it at")])),
+        ui.tags.tbody(*body), class_="bk"), ui.div(CHECKS_NOTE, class_="note"), class_="sect panel")
+
+
+def _checks_section(d):
+    rows = [ui.tags.tr(ui.tags.td(ui.tags.b(PR.describe(x)), ui.tags.small(x.get("team") or "")),
+                       ui.tags.td(f"line {x['line']:g}", ui.tags.small("price not seen")),
+                       ui.tags.td(_k_txt(x), ui.tags.small(f"fair {amer(1 / x['p_mkt'])}" if x["p_mkt"] > 0 else "")),
+                       ui.tags.td(ui.tags.b(f"{amer(x['need'])} or better")))
+            for x in d.get("prop_checks") or []]
+    return ui.div(ui.h6("Player props: price checks"), ui.tags.table(
+        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Kalshi", "Bet it at")])),
+        ui.tags.tbody(*rows), class_="bk"), ui.div(CHECKS_NOTE, class_="note"), class_="sect")
+
+
 def props_section(d):
     """Player props on an NFL game: each DraftKings price against Kalshi's chance for it, best edges first."""
     ps = d.get("props") or []
+    if not ps and d.get("prop_checks") and not d.get("started"):
+        return _checks_section(d)
     if not ps:
         if d.get("props_n") is None or d.get("started"):
             return None
@@ -1271,12 +1310,13 @@ def server(input, output, session):
                                unit, r.ran_at)
         gidx = {engine.game_id(x): j for j, x in enumerate(r.games)}
         recs = engine.bettable(r)  # a recommendation whose game has kicked off stays on its game card
+        checks = price_checks_block(r.games)
         if not recs:
             c = slate.user_config()
             return ui.div(ui.div(ui.h4("No bets clear the bar right now"),
                                  ui.p(f"Nothing beats the sharp price by the minimum edge (NFL {c['min_edge']['nfl']:.0%}, "
                                       f"soccer {c['min_edge']['soccer']:.0%}). That's normal. The model's best bet on "
-                                      "every game is listed below anyway."), class_="empty"), every)
+                                      "every game is listed below anyway."), class_="empty"), checks, every)
         cards = []
         for p in recs:
             is_new = engine._key(p) in r.new_ids
@@ -1303,7 +1343,7 @@ def server(input, output, session):
                                f"<br><u>Open game page</u>"), class_="note"),
                 class_=f"bm-card {p['sport']}",
                 onclick=(f"bmActive({gidx[gid]}); " if gid in gidx else "") + click("goto_game", gid) + OPEN))
-        return ui.div(ui.div(*cards, class_="bm-cards"), every)
+        return ui.div(ui.div(*cards, class_="bm-cards"), checks, every)
 
     @render.ui
     def run_notes():

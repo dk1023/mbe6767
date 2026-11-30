@@ -255,6 +255,120 @@ def _shared() -> tuple[list[dict], float | None]:
     return out, age
 
 
+# ------------------------------------------------------------------------------------------------ price checks
+# When there are no DraftKings prices (the PC is off: DraftKings refuses GitHub's servers), ESPN still shows
+# DraftKings' over/under LINES, without prices. A price check is a line where Kalshi's chance means DraftKings' usual
+# price could be a bet: it shows the price DraftKings must pay for every rule to pass. Not tracked (no price seen).
+ESPN_PROPS = ("https://sports.core.api.espn.com/v2/sports/football/leagues/nfl/events/{eid}/competitions/{eid}/"
+              "odds/100/propBets?lang=en&region=us&limit=1000&page={page}")
+ESPN_ROSTER = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams/{team}/roster"
+ESPN_TEAMS = {"WAS": "WSH", "LA": "LAR"}  # nflverse -> ESPN
+ESPN_OU = {"Total Passing Yards (incl. overtime)": "pass_yds", "Total Passing Touchdowns (incl. overtime)": "pass_tds",
+           "Total Pass Completions (incl. overtime)": "pass_cmp", "Total Passing Attempts (incl. overtime)": "pass_att",
+           "Total Passing Interceptions (incl. overtime)": "pass_int", "Total Rushing Yards (incl. overtime)": "rush_yds",
+           "Total Carries (incl. overtime)": "rush_att", "Total Receiving Yards (incl. overtime)": "rec_yds",
+           "Total Receptions (incl. overtime)": "rec", "Total Rushing Plus Receiving Yards (incl. overtime)": "rr_yds"}
+CHECK_MAX_ODDS = 1.952  # only lines where DraftKings' usual over/under price (about -105 to -125) could be a bet
+# ...and only stats whose lines DraftKings sets near even money (yards, attempts, completions). On low counts
+# (1.5 receptions, 0.5 interceptions, 1.5 TDs) the line can't sit at the middle, so DraftKings' price is lopsided
+# (e.g. -159 on an under 1.5 catches) and a 'bet at -137' lead would just mislead.
+CHECK_STATS = {"pass_yds", "rush_yds", "rec_yds", "rr_yds", "pass_att", "pass_cmp"}
+
+
+def _roster(team: str) -> dict:
+    """{ESPN athlete id: name} for an NFL team (names only, cached 12 hours)."""
+    key = f"espn:roster:{team}"
+    hit = db.cache_get(key, 12)
+    if hit is not None:
+        return hit
+    js = _get(ESPN_ROSTER.format(team=ESPN_TEAMS.get(team, team)), ttl=3600)
+    out = {str(a["id"]): a.get("fullName") or a.get("displayName") for g in js.get("athletes") or []
+           for a in g.get("items") or [] if a.get("id")}
+    if out:
+        db.cache_put(key, out)
+    return out
+
+
+def espn_lines(details: list, espn_games: list | None) -> tuple[list[dict], list[str]]:
+    """DraftKings' over/under prop lines from ESPN (no prices) for this run's NFL games that haven't started."""
+    now = pd.Timestamp.now(tz="UTC").tz_localize(None)
+    idx = {(e.get("home_name"), e.get("away_name")): e for e in espn_games or [] if e.get("comp") == "NFL"}
+    out, errs = [], []
+    for d in details:
+        e = idx.get((d.get("home"), d.get("away"))) if d.get("sport") == "nfl" else None
+        ko = _ko(d.get("kickoff"))
+        if not e or not e.get("espn_id") or ko is None or ko <= now or e.get("state") not in (None, "pre"):
+            continue
+        try:
+            items, page = [], 1
+            while page <= 5:
+                js = _get(ESPN_PROPS.format(eid=e["espn_id"], page=page), ttl=600)
+                items += js.get("items") or []
+                if page >= int(js.get("pageCount") or 1):
+                    break
+                page += 1
+            who = {}
+            for team in (d["home"], d["away"]):
+                who.update({i: (n, team) for i, n in _roster(team).items()})
+        except Exception as ex:
+            errs.append(f"{d['away']} @ {d['home']}: {type(ex).__name__}: {ex}")
+            continue
+        seen = set()
+        for it in items:
+            stat = ESPN_OU.get((it.get("type") or {}).get("name") or "")
+            m = re.search(r"/athletes/(\d+)", str((it.get("athlete") or {}).get("$ref") or ""))
+            try:
+                line = float(((it.get("current") or {}).get("target") or {}).get("value"))
+            except (TypeError, ValueError):
+                continue
+            if not stat or not m or m.group(1) not in who or abs(line % 1 - 0.5) > 1e-9 or (m.group(1), stat) in seen:
+                continue
+            seen.add((m.group(1), stat))
+            name, team = who[m.group(1)]
+            out.append({"stat": stat, "kind": "ou", "player": name, "pn": norm(name), "team": team,
+                        "home": d["home"], "away": d["away"], "kickoff": ko, "k": int(round(line + 0.5)), "line": line,
+                        "updated": it.get("lastUpdated")})
+    return out, errs
+
+
+def price_checks(lines: list[dict], ladders: dict, cfg: dict, inj: dict) -> list[dict]:
+    """For each ESPN line and side, the DraftKings price at which every bet rule would pass ('need'); kept when
+    DraftKings' usual over/under price could reach it. One per player (the likeliest), at most per_game a game."""
+    r, me = rules(cfg), min_edge(cfg)
+    best = {}
+    for o in lines:
+        if o["stat"] not in CHECK_STATS:
+            continue
+        lad = ladders.get((o["home"], o["away"], o["stat"], o["pn"]))
+        got = at_least(lad["steps"], o["k"], STATS[o["stat"]][6]) if lad else None
+        if not got or (r["skip_injured"] and (inj.get((o["team"], o["pn"])) or inj.get((lad.get("team"), o["pn"])))):
+            continue
+        mid, b, a, tks, ks = got
+        for side in ("OVER", "UNDER"):
+            if side == "OVER":
+                p_raw, p, p_lo = mid, min(mid, corrected(mid)), min(b, corrected(b))
+            else:
+                p_raw, p, p_lo = 1 - mid, min(1 - mid, 1 - corrected(mid)), min(1 - a, 1 - corrected(a))
+            if p - r["min_prob_gap"] <= 0 or p_lo <= 0:
+                continue
+            need = max((1 + me) / p, 1 / p_lo + 1e-4, 1 / (p - r["min_prob_gap"]), r["min_odds"])
+            if need > min(r["max_odds"], CHECK_MAX_ODDS):
+                continue
+            x = {**o, "side": side, "need": need, "p_raw": p_raw, "p_mkt": p, "p_lo": p_lo,
+                 "kref": {"s": lad["series"], "t": tks, "k": ks, "x": o["k"], "ko": str(o["kickoff"])},
+                 "kmedian": median(lad["steps"])}
+            key = (o["home"], o["away"], o["pn"])
+            if key not in best or need < best[key]["need"]:
+                best[key] = x
+    out, per = [], {}
+    for x in sorted(best.values(), key=lambda x: x["need"]):
+        g = (x["home"], x["away"])
+        if per.get(g, 0) < r["per_game"]:
+            per[g] = per.get(g, 0) + 1
+            out.append(x)
+    return out
+
+
 def _dk_direct() -> tuple[list[dict], list[str]]:
     """Every DraftKings NFL player-prop price it lists for games that haven't started, as 'at least k' offers."""
     jobs = []
@@ -674,9 +788,26 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
     if not offers:
         if e1 and "403" in e1[0]:
             why_not = e1[-1] if len(e1) > 1 else "your PC hasn't sent any prices yet"
-            return [], [f"Player props: not priced on this run. DraftKings' prop feed turns GitHub's servers away, and "
-                        f"{why_not} (it sends them every 20 minutes while it's on)."]
-        return [], [f"Player props: DraftKings listed none on this run" + (f" ({e1[0]})" if e1 else "")]
+            notes = [f"Player props: not priced on this run. DraftKings' prop feed turns GitHub's servers away, and "
+                     f"{why_not} (it sends them every 20 minutes while it's on)."]
+        else:
+            notes = [f"Player props: DraftKings listed none on this run" + (f" ({e1[0]})" if e1 else "")]
+        try:  # no DraftKings prices: price checks from its lines on ESPN instead
+            lines, e3 = espn_lines(details, games)
+            ladders, _ = kalshi_ladders()
+            checks = price_checks(lines, ladders, cfg, injured(raw_injuries))
+            for d in details:
+                if d.get("sport") == "nfl":
+                    d["prop_checks"] = [{**{k: x.get(k) for k in ("player", "team", "stat", "side", "line", "need",
+                                                                  "p_raw", "p_mkt", "p_lo", "kmedian", "updated")},
+                                         "kref": x["kref"], "kind": "ou"} for x in checks
+                                        if x["home"] == d["home"] and x["away"] == d["away"]]
+            notes.append(f"Player props: {len(checks)} price check(s) instead, from DraftKings' lines on ESPN "
+                         f"({len(lines):,} lines; DraftKings' prices themselves weren't available)"
+                         + (f"; {len(e3)} game(s) didn't load" if e3 else ""))
+        except Exception as e:
+            notes.append(f"Player props: price checks failed ({type(e).__name__}: {e})")
+        return [], notes
     ladders, e2 = kalshi_ladders()
     inj = injured(raw_injuries)
     ev = evaluate(offers, ladders, cfg, inj)
