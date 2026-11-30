@@ -881,46 +881,67 @@ def props_board(d):
     bets = _bet_keys(d)
     checks = {(x["player"], x["stat"], x["side"], round(float(x["line"]), 1)): x for x in d.get("prop_checks") or []}
     n = f"{PS.N_SIMS:,}"
-    body = []
-    for (team, player), xs in groupby(lines, key=lambda x: (x["team"], x["player"])):
-        xs = list(xs)
-        body.append(ui.tags.tr(ui.tags.td(ui.tags.b(player), ui.tags.small(f"{team} · {xs[0].get('pos') or ''}"),
-                                          colspan="3"), class_="pgroup"))
-        for x in xs:
-            s = sim_pick(x)
-            key = (x["player"], x["stat"], s["side"], round(float(x["line"]), 1))
-            if x["stat"] == "td":
-                dk_txt = [f"Yes {amer(x['over_odds'])}"] if x.get("over_odds") else ["no price seen"]
-                sims = f"scored in {x['p_over']:.0%} of sims"
-            else:
-                dk_txt = ([f"O {amer(x['over_odds'])}", ui.tags.br(), f"U {amer(x['under_odds'])}"]
-                          if x.get("over_odds") and x.get("under_odds") else ["line only, no price seen"])
-                sims = f"over in {x['p_over']:.0%} of sims"
-            tag = (ui.span(f"BET {s['side']}", class_="kchip rec") if key in bets else
-                   ui.span(f"CHECK {amer(checks[key]['need'])}", class_="kchip lean") if key in checks else None)
-            body.append(ui.tags.tr(
-                ui.tags.td(_stat_label(x) + ("" if x["stat"] == "td" else f" {x['line']:g}"),
-                           ui.tags.small(_mid_avg(x))),
-                ui.tags.td(*dk_txt, style="white-space:nowrap"),
-                ui.tags.td(ui.span(s["side"], class_="kchip lean"), ui.tags.b(f" {s['chance']:.0%} "), tag,
-                           ui.tags.small(f"fair {amer(1 / max(s['chance'], 1e-9))} · {sims}"),
-                           ui.tags.small((f"Kalshi {s['kal']:.0%}" + (f" · value {s['value']:+.1%}"
-                                                                      if s["value"] is not None else ""))
-                                         if s["kal"] is not None else "Kalshi: no price"))))
-    return ui.div(ui.h6("Player props"), ui.tags.table(
-        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Sim pick · Kalshi")])),
-        ui.tags.tbody(*body), class_="bk props"),
-        ui.div(f"Sim pick: the side the model's {n} simulated games favour, with its chance and fair price (each "
-               "player's earlier games, scaled to this game's expected score). The pick follows the median, his middle "
-               "simulated game, not the average: yards are lopsided (a few big games pull the average up), so a "
-               "player can average more than the line and still finish under it in most games. Kalshi: its chance for "
-               "that same side; "
-               "value is DraftKings' price at Kalshi's chance (its over bias taken out). BET: the line also beats "
-               "Kalshi's price by your minimum edge with every rule passing; those are the only props tracked. "
-               "CHECK: no DraftKings price was seen, so that's the price to look for in the app. On this season's "
-               "settled props the simulation was less accurate than Kalshi (Brier 0.164 vs 0.151), so a sim pick "
-               "on its own isn't a tested bet; it vetoes a bet when it gives that side 5 to 15 points less than Kalshi.",
-               class_="note"), class_="sect")
+
+    def team_table(rows):
+        body = []
+        for (team, player), xs in groupby(rows, key=lambda x: (x["team"], x["player"])):
+            xs = list(xs)
+            body.append(ui.tags.tr(ui.tags.td(ui.tags.b(player), ui.tags.small(f"{team} · {xs[0].get('pos') or ''}"),
+                                              colspan="3"), class_="pgroup"))
+            body += [_board_row(x, bets, checks) for x in xs]
+        if not body:
+            return ui.div("No DraftKings player lines for this team on this run.", class_="note")
+        return ui.tags.table(
+            ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Sim pick · Kalshi")])),
+            ui.tags.tbody(*body), class_="bk props")
+
+    # one button per team; the switch is plain JavaScript on the button itself, so it works on the phone page too
+    pick = ("(function(b){var box=b.closest('.pboard');box.querySelectorAll('.pteam').forEach(function(t)"
+            "{t.style.display=t.getAttribute('data-team')===b.getAttribute('data-team')?'':'none'});"
+            "box.querySelectorAll('.ptabs button').forEach(function(x){x.classList.toggle('on',x===b)})})(this)")
+    sides = [(d["away"], "away"), (d["home"], "home")]
+    first = next((t for t, _ in sides if any(x["team"] == t for x in lines)), d["away"])
+    tabs = ui.div(*[ui.tags.button(f"{t} {team_meta(d, side)['name']}" if team_meta(d, side)["name"] != t else t,
+                                   type="button", class_="on" if t == first else None, onclick=pick,
+                                   **{"data-team": t}) for t, side in sides], class_="chips ptabs")
+    tables = [ui.div(team_table([x for x in lines if x["team"] == t]), class_="pteam",
+                     style=None if t == first else "display:none", **{"data-team": t}) for t, _ in sides]
+    return ui.div(ui.h6("Player props"), tabs, *tables, _board_note(n), class_="sect pboard")
+
+
+def _board_note(n: str):
+    return ui.div(f"Sim pick: the side the model's {n} simulated games favour, with its chance and fair price (each "
+                  "player's earlier games, scaled to this game's expected score). The pick follows the median, his "
+                  "middle simulated game, not the average: yards are lopsided (a few big games pull the average up), "
+                  "so a player can average more than the line and still finish under it in most games. Kalshi: its "
+                  "chance for that same side; value is DraftKings' price at Kalshi's chance (its over bias taken out). "
+                  "BET: the line also beats Kalshi's price by your minimum edge with every rule passing; those are the "
+                  "only props tracked. CHECK: no DraftKings price was seen, so that's the price to look for in the app. "
+                  "On this season's settled props the simulation was less accurate than Kalshi (Brier 0.164 vs 0.151), "
+                  "so a sim pick on its own isn't a tested bet; it vetoes a bet when it gives that side 5 to 15 points "
+                  "less than Kalshi.", class_="note")
+
+
+def _board_row(x, bets, checks):
+    """One line of the props board: the prop, DraftKings' prices, the sim's pick, Kalshi's chance and value."""
+    s = sim_pick(x)
+    key = (x["player"], x["stat"], s["side"], round(float(x["line"]), 1))
+    if x["stat"] == "td":
+        dk_txt = [f"Yes {amer(x['over_odds'])}"] if x.get("over_odds") else ["no price seen"]
+        sims = f"scored in {x['p_over']:.0%} of sims"
+    else:
+        dk_txt = ([f"O {amer(x['over_odds'])}", ui.tags.br(), f"U {amer(x['under_odds'])}"]
+                  if x.get("over_odds") and x.get("under_odds") else ["line only, no price seen"])
+        sims = f"over in {x['p_over']:.0%} of sims"
+    tag = (ui.span(f"BET {s['side']}", class_="kchip rec") if key in bets else
+           ui.span(f"CHECK {amer(checks[key]['need'])}", class_="kchip lean") if key in checks else None)
+    return ui.tags.tr(
+        ui.tags.td(_stat_label(x) + ("" if x["stat"] == "td" else f" {x['line']:g}"), ui.tags.small(_mid_avg(x))),
+        ui.tags.td(*dk_txt, style="white-space:nowrap"),
+        ui.tags.td(ui.span(s["side"], class_="kchip lean"), ui.tags.b(f" {s['chance']:.0%} "), tag,
+                   ui.tags.small(f"fair {amer(1 / max(s['chance'], 1e-9))} · {sims}"),
+                   ui.tags.small((f"Kalshi {s['kal']:.0%}" + (f" · value {s['value']:+.1%}" if s["value"] is not None
+                                                              else "")) if s["kal"] is not None else "Kalshi: no price")))
 
 
 def sim_picks_block(games):
