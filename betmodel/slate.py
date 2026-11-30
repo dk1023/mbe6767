@@ -24,13 +24,19 @@ ROOT = Path(__file__).resolve().parent.parent
 #   price_only     the edge must hold against the sharp books' no-vig price alone; the model can veto a bet
 #                  (by lowering the blended chance) but can't create one - its own view doesn't beat the close
 #   max_odds       no prices longer than this (decimal; 4.0 = +300): longshot edges are mostly de-vig noise
-#   min_prob_gap   the win chance must beat the price's break-even by at least this much (0.015 = 1.5 points)
+#   min_prob_gap   the win chance must beat the price's break-even by at least this much (0.010 = 1 point), so
+#                  longer prices need bigger edges (a +200 price needs 3%+)
 #   max_stale_min  skip when the sharp price is this many minutes older than the DraftKings / FanDuel price
-#   weather_edges  let the rain / wind / turf totals adjustment count in that price check (NFL totals)
-#   weather_max_units  stake cap for those weather bets (the adjustment was measured on actual weather, bets use
-#                  the forecast, so the model's chance on them is likely a bit high)
-PICK_RULES = {"price_only": True, "max_odds": {"nfl": 4.0, "soccer": 6.0}, "min_prob_gap": 0.015, "max_stale_min": 30,
-              "weather_edges": False, "weather_max_units": 1.0}
+#   weather_edges  let the forecast rain + wind move on an NFL total count in that price check...
+#   weather_min_pts  ...when it moves the total at least this much (2024-26: 2+ point moves beat the close 63% of
+#                  19, smaller ones lost: the market now prices wind and light rain)
+#   weather_hours  ...and only this close to kickoff (forecasts made a few hours before kickoff held up; ones made
+#                  a day before didn't: 48% of 21). The prediction uses the weather at any time.
+#   weather_max_units  optional stake cap for those (None = stake like any other bet; forecast-tested, so no cap)
+#   (min_prob_gap 1.0 point: with Kalshi as the sharp price there's no vig to remove, so the old 1.5-point
+#    allowance for de-vig error isn't needed; longshots stay capped by max_odds)
+PICK_RULES = {"price_only": True, "max_odds": {"nfl": 4.0, "soccer": 6.0}, "min_prob_gap": 0.010, "max_stale_min": 30,
+              "weather_edges": True, "weather_min_pts": 2.0, "weather_hours": 6, "weather_max_units": None}
 DEFAULTS = {"bankroll": 1000, "unit": 10, "kelly_fraction": 0.25, "max_stake_pct": 0.03,
             "min_edge": {"soccer": 0.03, "nfl": 0.03},
             "soccer_comps": ["EPL", "LALIGA", "SERIEA", "UCL", "UEL"], "soccer_days": 3,
@@ -423,7 +429,9 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         from . import situations
         sit = situations.features(SimpleNamespace(**{**r._asdict(), "wind": wind, "temp": temp, "precip": precip,
                                                      "snow": snow}))
-        t_adj = situations.totals_adjustment(sit) if pd.isna(r.result) else 0.0
+        parts = situations.totals_parts(sit) if pd.isna(r.result) else {}
+        t_adj = float(sum(parts.values()))
+        t_bet = float(sum(v for k, v in parts.items() if k in situations.BET_FACTORS))  # rain + wind only
         ih, ia = m.game_injuries(r, "home"), m.game_injuries(r, "away")
         mu, tau = m.expected(r.home_team, r.away_team, r.neutral,
                              (r.home_rest - r.away_rest) if pd.notna(r.home_rest) else 0, r.home_backup, r.away_backup,
@@ -484,9 +492,13 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         hl = 1 - hw
         # the sharp market's own numbers (no model), to check that an edge comes from the price
         md_k = m.margin_dist(mkt_mu) if pd.notna(mkt_mu) else None
-        # with pick rule weather_edges on, the sharp total is weather-adjusted too, so a rain / wind / turf edge
-        # can pass the price check (off by default: the adjustment is tested on observed weather, used on forecasts)
-        k_adj = t_adj if pick_rules(cfg).get("weather_edges") else 0.0
+        # weather in the price check (pick rule weather_edges): the sharp total gets the rain + wind part, so a big
+        # enough forecast move can make the game's one recommended bet a total, like any other edge
+        pr = pick_rules(cfg)
+        h_ko = _hrs_to(ko)
+        wx_due = h_ko is None or h_ko <= float(pr.get("weather_hours") or 1e9)
+        wx_min = float(pr.get("weather_min_pts") or 0.0)
+        k_adj = t_bet if pr.get("weather_edges") and abs(t_bet) >= max(wx_min, 0.5) and wx_due else 0.0
         td_k = m.total_dist(mkt_tau + k_adj) if pd.notna(mkt_tau) else None
         started = ko < pd.Timestamp.now(tz="UTC").tz_localize(None)
         upd = (lv or {}).get("updated") or {}
@@ -548,9 +560,9 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
             row["final"] = "in progress"
         elif best and not best.get("block"):
             units = units_for(best["model_prob"], best["odds"], cfg)
-            if best["market"] == "TOTAL" and k_adj and abs(t_adj) >= 0.5:  # a weather bet: stake capped (forecasts)
-                units = min(units, float(pick_rules(cfg).get("weather_max_units", 1.0)))
-                best["weather"] = round(float(t_adj), 1)
+            cap = pick_rules(cfg).get("weather_max_units")
+            if cap and best["market"] == "TOTAL" and k_adj:  # optional extra cap on weather-driven totals (off)
+                units = min(units, float(cap))
             cands.append({**best, "sport": "nfl", "comp": "NFL", "game_date": str(r.gameday),
                           "home": r.home_team, "away": r.away_team, "fair_odds": 1 / max(best["model_prob"], 1e-9),
                           "stake": round(units * cfg.get("unit", 10), 2), "units": units, "source": "auto"})
@@ -562,6 +574,10 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
                                       "wind": wind, "temp": temp, "precip": precip, "snow": snow,
                                       "turf": bool(sit.get("turf")), "pts": 2 * m.weather_points(roof, wind)}
             details[-1]["tau_adj"] = float(t_adj)
+            details[-1]["tau_bet"] = float(k_adj)  # the part that counted in the price check (0 = none)
+            details[-1]["tau_wx"] = float(t_bet)   # rain + wind part, counted or not
+            details[-1]["wx_hours"] = None if pr.get("weather_hours") is None else float(pr["weather_hours"])
+            details[-1]["wx_min"] = max(wx_min, 0.5) if pr.get("weather_edges") else None
             add_view_probs(m, details[-1])
     _log_prices(price_rows, kalshi_rows)
     return pd.DataFrame(rows), cands, (season, wk)

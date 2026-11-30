@@ -69,14 +69,27 @@ def features(r) -> dict:
     }
 
 
-def totals_adjustment(feats: dict, coefs: dict | None = None) -> float:
-    """Points to add to the market-based total for weather and surface the closing line under-prices. The
-    coefficients (tuned.json "nfl" -> "totals_adj") come from 2014-26 games; walk-forward they improved the totals
-    in both 2018-22 and 2023-26."""
+def totals_parts(feats: dict, coefs: dict | None = None) -> dict:
+    """Points each factor adds to the market-based total (weather and surface the closing line under-prices).
+    Coefficients: tuned.json "nfl" -> "totals_adj", fitted on 2014-26 games. Walk-forward they improved the totals
+    in 2018-22 and 2023-26, and on 2022-26 FORECASTS (what a bet can know) as well as on the actual weather."""
     if coefs is None:
         from .slate import tuned
         coefs = tuned().get("nfl", {}).get("totals_adj") or {}
-    return float(sum(float(v) * float(feats.get(k, 0.0)) for k, v in coefs.items() if not k.startswith("_")))
+    return {k: float(v) * float(feats.get(k, 0.0)) for k, v in coefs.items() if not k.startswith("_")}
+
+
+def totals_adjustment(feats: dict, coefs: dict | None = None) -> float:
+    return float(sum(totals_parts(feats, coefs).values()))
+
+
+# the factors whose big moves also beat the close as bets. Tested on short-lead FORECASTS (made a few hours before
+# kickoff), one season left out at a time: rain + wind moves of 2+ points -> under hit 70.6% of 17 in 2022-23 and
+# 63.2% of 19 in 2024-26; moves of 1-2 points hit 67% of 21 in 2022-23 but 42% of 33 in 2024-26 (market caught up on
+# wind and light rain), and forecasts made a day before kickoff didn't hold up (2+ points: 47.6% of 21). Hence
+# pick rules weather_min_pts 2 and weather_hours 6. Turf improves the predicted total but as a bet it was 48.7% in
+# 2022-23 and 54.0% in 2024-26: not steady enough to create bets, so it stays out of the price check.
+BET_FACTORS = ("rain", "windy")
 
 
 MARGIN_FEATS = ["east_trip", "west_early", "travel", "altitude", "short_week", "bye", "division"]

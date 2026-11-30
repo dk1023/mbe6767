@@ -304,12 +304,15 @@ Only DraftKings prices are considered (your sportsbook; to add another, put it i
 A bet is RECOMMENDED only when a DraftKings price passes all of these (rules in
 `slate.PICK_RULES`; override any of them with a `"pick_rules"` entry in config.json):
 
-1. **Price, not opinion.** It beats the sharp books' no-vig price by the minimum edge (default 3%) on its
-   own. The model can veto a bet (by lowering the blended chance) but can't create one: against the
+1. **Price, not opinion.** It beats the sharp books' no-vig price by the minimum edge (NFL 3%, soccer 2%)
+   on its own. The model can veto a bet (by lowering the blended chance) but can't create one: against the
    closing line its own view adds nothing (NFL 2018–26: spread leans 52.2% at -110; soccer leans -41.9u).
+   The one exception is NFL weather (below): the rain and wind the closing total under-prices are added to
+   the sharp total too, so weather can make a total the game's one recommended bet.
 2. **No longshots.** Nothing longer than +300 in the NFL or +500 in soccer, and the win chance must beat
-   the price's break-even by at least 1.5 points. A 5% "edge" on a 9% shot is within the error of
-   removing the vig. (This is what made the ARI +980 pick.)
+   the price's break-even by at least 1 point, so longer prices need bigger edges (a +200 price needs 3%,
+   +400 needs 5%). A 5% "edge" on a 9% shot is within the error of removing the vig. (This is what made the
+   ARI +980 pick.)
 3. **Fresh prices.** Skipped when the sharp price is more than 30 minutes older than the book's price
    (The Odds API's update times), since a stale sharp line makes a fake edge. With the free odds there
    are no DraftKings update times, so instead a Kalshi price only counts when its bid/ask gap is 4 cents
@@ -379,13 +382,36 @@ money comes from the recommended bets, where DraftKings is out of line with Kals
 **Weather.** In open-air games, heavy rain (1+ mm/h at kickoff) finished 4.6 points under the closing total on
 average (86 games since 2014), wind 15+ mph 1.5 under, and turf games 1 point over. The total now gets
 -2.35 points per mm/h of rain, -1.5 per 10 mph of wind above 7, and +1.3 on turf (`situations.py`, coefficients
-in `tuned.json`). Live runs use the Open-Meteo forecast for the game hours, so expect a smaller effect than these
-tests (which used the weather that actually happened). It moves the prediction and the over/under prices, and
-(pick rule `weather_edges`, on) it counts in the price check too, so a big enough rain / wind / turf move on
-an NFL total can be a *recommended* bet; its card says so. Those bets are capped at 1 unit (`weather_max_units`)
-because the adjustment was measured on actual weather and the bets use forecasts. Watch their CLV vs Kalshi in the Pick tracker:
-if forecast-based weather bets don't beat the close after a few dozen, turn the rule off (`"pick_rules":
-{"weather_edges": false}` in settings.json).
+in `tuned.json`). Live runs use the Open-Meteo forecast for the game hours, so this was re-tested on what the
+forecast said (Open-Meteo's archived forecasts, one season left out at a time). "Short-lead" means the forecast
+from a few hours before kickoff; "day-ahead" means one made about a day earlier (Previous Runs archive, 2024 on).
+
+| Forecast test (under hit rate vs the closing total) | 2022-23 | 2024-26 |
+|---|---|---|
+| Totals error, close alone → with the adjustment | 13.179 → 13.127 | 12.952 → 12.846 |
+| Rain + wind moved the total 1-2 points (short-lead) | 14 of 21 (67%) | 14 of 33 (42%) |
+| Rain + wind moved it 2+ points (short-lead) | 12 of 17 (71%) | 12 of 19 (63%) |
+| ... 2+ points, day-ahead forecast | | 10 of 21 (48%) |
+| Turf, dry and calm (over) | 48.7% of 228 | 54.0% of 335 |
+
+What that says: the adjustment still makes the predicted total better, so it stays in the prediction. But the
+market has caught up on wind and light rain (in 2024-26 the wind coefficient on its own is about zero), and
+only big moves (heavy rain, or rain plus strong wind) still beat the close. Day-ahead forecasts don't. So:
+
+- The full adjustment (rain, wind, turf) always moves the prediction and the over/under chances, so weather
+  can veto a bet (an over in a storm), at any time.
+- It can make a total the game's one recommended bet, staked like any other, when the rain + wind part moves
+  the total 2+ points (`weather_min_pts`) within 6 hours of kickoff (`weather_hours`). Then that part is
+  added to the sharp total in the price check (pick rule `weather_edges`, on).
+- Turf only shades the prediction: it's been too up-and-down to create bets.
+
+The card says when weather counted toward a bet, or when it will start counting. These are small samples (36
+games of 2+ points since 2022), so watch the weather bets' CLV vs Kalshi in the Pick tracker. To switch it off:
+`"pick_rules": {"weather_edges": false}` in settings.json; to cap their stake: `"weather_max_units": 1`.
+
+**How often prices clear the bar.** Of 1,028 DraftKings NFL prices logged with a Kalshi price, 3 beat Kalshi's
+no-vig price by 2% or more; of 1,219 soccer prices, none did (Nov 2026). Recommended bets are rare by nature,
+and NFL weather is the main place the model sees something the market misses.
 
 One more honest check: choosing the NFL model/market blend weights on 2019-23 and testing on 2024-26
 showed the model adds essentially nothing to the *closing* line (spread error 12.403 closing line

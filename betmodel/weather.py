@@ -57,6 +57,79 @@ def site(team: str, stadium) -> tuple | None:
     return STADIUMS.get(team)
 
 
+HIST_FORECAST = ("https://historical-forecast-api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+                 "&start_date={a}&end_date={b}&hourly=precipitation,snowfall,wind_speed_10m&wind_speed_unit=mph"
+                 "&timezone=UTC")
+
+
+def _season_forecast_hours(lat: float, lon: float, season: int) -> dict:
+    """What the weather forecast said for each hour of an NFL season at a stadium (Open-Meteo's archive of past
+    forecasts, 2022 on). This is what a bet placed before kickoff could have known, unlike the observed weather."""
+    WX_DIR.mkdir(parents=True, exist_ok=True)
+    f = WX_DIR / f"fc_{season}_{lat:.3f}_{lon:.3f}.json"
+    today = pd.Timestamp.today().normalize()
+    a, b = pd.Timestamp(f"{season}-09-01"), min(pd.Timestamp(f"{season + 1}-02-20"), today - pd.Timedelta(days=1))
+    done = b < today - pd.Timedelta(days=30)
+    if f.exists() and (done or time.time() - f.stat().st_mtime < 24 * 3600):
+        return json.loads(f.read_text())
+    if b <= a:
+        return {"time": [], "precip": [], "snow": [], "wind": []}
+    req = urllib.request.Request(HIST_FORECAST.format(lat=lat, lon=lon, a=a.date(), b=b.date()),
+                                 headers={"User-Agent": "betmodel"})
+    for attempt in range(4):
+        try:
+            body = json.loads(urllib.request.urlopen(req, timeout=60).read())
+            break
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or attempt == 3:
+                raise
+            time.sleep(20 * (attempt + 1))
+    h = body.get("hourly") or {}
+    out = {"time": h.get("time", []), "precip": h.get("precipitation", []), "snow": h.get("snowfall", []),
+           "wind": h.get("wind_speed_10m", [])}
+    f.write_text(json.dumps(out))
+    return out
+
+
+def attach_forecasts(g: pd.DataFrame, first_season: int = 2022, workers: int = 2) -> pd.DataFrame:
+    """Add `fc_precip`, `fc_snow`, `fc_wind` (the forecast for the 3 game hours) to open-air home games."""
+    from concurrent.futures import ThreadPoolExecutor
+    g = g.copy()
+    for c in ("fc_precip", "fc_snow", "fc_wind"):
+        g[c] = np.nan
+    rows = g[(g["season"] >= first_season) & g["roof"].isin(["outdoors", "open"]) & ~g["neutral"].astype(bool)]
+    keys = {}
+    for r in rows.itertuples():
+        s = site(r.home_team, getattr(r, "stadium", None))
+        if s is not None:
+            keys.setdefault((round(s[0], 3), round(s[1], 3), int(r.season)), []).append(r.Index)
+
+    def one(k):
+        try:
+            return k, _season_forecast_hours(k[0], k[1], k[2])
+        except Exception as e:
+            print(f"  ! forecast history {k}: {e}")
+            return k, None
+    with ThreadPoolExecutor(workers) as ex:
+        got = dict(ex.map(one, list(keys)))
+    for k, idxs in keys.items():
+        ser = got.get(k)
+        if not ser or not ser.get("time"):
+            continue
+        idx = {s: i for i, s in enumerate(ser["time"])}
+        for i in idxs:
+            t0 = kickoff_utc(g.at[i, "gameday"], g.at[i, "gametime"])
+            if t0 is None:
+                continue
+            hrs = [idx.get((t0.floor("h") + pd.Timedelta(hours=j)).strftime("%Y-%m-%dT%H:%M")) for j in range(4)]
+            hrs = [j for j in hrs if j is not None]
+            for col, src in (("fc_precip", "precip"), ("fc_snow", "snow"), ("fc_wind", "wind")):
+                v = [ser[src][j] for j in hrs if ser[src][j] is not None]
+                if v:
+                    g.at[i, col] = sum(v) / len(v)
+    return g
+
+
 def _season_hours(lat: float, lon: float, season: int) -> dict:
     """Hourly precipitation and snowfall at a stadium for one NFL season (Open-Meteo archive, saved to disk:
     a finished season once, the current one refreshed daily as the archive catches up)."""

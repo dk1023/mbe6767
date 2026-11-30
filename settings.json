@@ -5,7 +5,7 @@
   "max_stake_pct": 0.03,
   "min_edge": {
     "nfl": 0.03,
-    "soccer": 0.03
+    "soccer": 0.02
   },
   "soccer_comps": [
     "EPL",

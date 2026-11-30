@@ -343,8 +343,18 @@ def _weather_note(d, b) -> str:
         parts.append(f"{w['wind']:.0f} mph wind")
     if w.get("turf"):
         parts.append("turf")
-    return (f" Weather: {' and '.join(parts) or 'conditions'} move the total {adj:+.1f} pts; the closing total has "
-            "under-priced this since 2014.")
+    out = (f" Weather: {' and '.join(parts) or 'conditions'} move the total {adj:+.1f} pts; the closing total has "
+           "under-priced this since 2014.")
+    kb, kw, mn = d.get("tau_bet") or 0.0, d.get("tau_wx") or 0.0, d.get("wx_min")
+    if kb:
+        under = str(b.get("selection", "")).upper() == "UNDER"
+        out += (f" The rain and wind part ({kb:+.1f}) counts toward this bet's edge: forecast moves of 2+ points "
+                "beat the closing total 67% of the time in 2022-26 (63% in 2024-26)." if (kb < 0) == under else
+                f" Rain and wind ({kb:+.1f}) work against this bet; the price is good enough anyway.")
+    elif mn and abs(kw) >= mn and d.get("wx_hours"):
+        out += (f" Rain and wind ({kw:+.1f}) start counting toward the bet {d['wx_hours']:.0f} hours before kickoff, "
+                "when the forecast is reliable; check back then.")
+    return out
 
 
 def why_text(d, b, kind) -> str:
@@ -650,6 +660,11 @@ def weather_line(d):
                                 ("turf", w.get("turf"))) if on]
         txt += (f" Total {adj:+.1f} pts for {', '.join(why) or 'conditions'}: the closing total has under-priced "
                 "these since 2014.")
+        kw, mn = d.get("tau_wx") or 0.0, d.get("wx_min")
+        if d.get("tau_bet"):
+            txt += " Rain and wind count toward the bet."
+        elif mn and abs(kw) >= mn and d.get("wx_hours"):
+            txt += f" Rain and wind ({kw:+.1f}) count toward the bet from {d['wx_hours']:.0f} h before kickoff."
     return ui.div(txt, class_="sub")
 
 
