@@ -200,7 +200,7 @@ def best_bets() -> pd.DataFrame:
     d = db.picks()
     if d.empty:
         return d
-    d = d[d["source"].isin(list(KINDS))].copy()
+    d = d[d["source"].isin(list(KINDS)) & (d["market"] != "PROP")].copy()  # game bets (props: Pick tracker)
     d["prio"] = d["source"].map({"auto": 0, "lean": 1, "leastbad": 2})
     d = d.sort_values(["prio", "id"]).drop_duplicates(["sport", "game_date", "home", "away"], keep="first")
     d["u1"] = np.where(d["status"] == "won", d["odds"] - 1, np.where(d["status"] == "lost", -1.0, 0.0))
@@ -263,7 +263,7 @@ def final_scores() -> dict:
         out[(r.sport, r.game_date, r.home, r.away)] = (int(r.home_score), int(r.away_score))
     k = db.picks()
     if len(k):
-        for r in k[k["status"].isin(["won", "lost", "push"])].itertuples():
+        for r in k[k["status"].isin(["won", "lost", "push"]) & (k["market"] != "PROP")].itertuples():
             key = (r.sport, r.game_date, r.home, r.away)
             if key not in out and isinstance(r.score, str):
                 hs, as_ = _parse_score(r.sport, r.score)

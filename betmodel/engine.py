@@ -56,12 +56,14 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     progress(0.20, "Live scores and NFL injury statuses from ESPN")
     espn_games = espn.all_games(["NFL"] + list(cfg["soccer_comps"]))
     up = g[g["result"].isna()]
+    raw_inj = None  # ESPN's injury report as listed (player props skip anyone on it)
     if not up.empty:
         season = int(up["season"].min())
         week = int(up[up["season"] == season]["week"].min())
         ids = [e["espn_id"] for e in espn_games if e["comp"] == "NFL"]
         try:
             live = espn.nfl_injuries(ids)
+            raw_inj = live
             g = nfl_injuries.apply_live(g, live, season, week)
             notes.append(f"ESPN: live injury statuses for {len(live)} NFL teams")
         except Exception as e:
@@ -84,6 +86,19 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         details += [d for d in (prev.games if prev else []) if d.get("sport") == "nfl"]
         nrows, ncands, sw = pd.DataFrame(), [], (prev.nfl_week if prev else None)
         notes.append(f"NFL pricing failed on this run ({type(e).__name__}: {e}); showing the NFL games from the last run")
+    progress(0.68, "Player props: DraftKings vs Kalshi")
+    pcands = []
+    try:  # props are an extra: a problem here never costs the run its game bets
+        from . import props
+        note = props.recalibrate()  # Kalshi's over bias, refitted weekly from newly settled games
+        if note:
+            notes.append(note)
+        pcands, pnotes = props.nfl_props(details, cfg, raw_inj if raw_inj is not None else nfl_injuries.RAW)
+        notes += pnotes
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        notes.append(f"Player props failed on this run ({type(e).__name__}: {e})")
     progress(0.72, "Injuries and lineups: FotMob + Fantasy Premier League")
     av = si.load(df, sm.teams, cfg["soccer_comps"], cfg["soccer_days"])
     progress(0.80, "Player ratings: adding new matches from FotMob, valuing lineups")
@@ -124,10 +139,14 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         n_k = pricelog.grade_kalshi()
         if n_k:
             notes.append(f"Graded {n_k:,} prices and bets against Kalshi's closing price")
+        from . import props
+        n_p = props.grade_kalshi()
+        if n_p:
+            notes.append(f"Graded {n_p:,} player-prop prices and bets against Kalshi's closing price")
     except Exception as e:
         notes.append(f"Price log grading failed: {e}")
 
-    recommended = sorted(ncands + scands, key=lambda c: c["game_date"])
+    recommended = sorted(ncands + scands + pcands, key=lambda c: c["game_date"])
     new = picks.log(recommended) if log_picks else []
     if log_picks:
         try:
@@ -319,8 +338,9 @@ def refresh_scores(progress=lambda frac, msg: None, publish: bool | str = True) 
     progress(0.6, "Grading finished picks from ESPN finals")
     res.settled = picks.settle(None, None, fresh, _espn_index(res.games))
     try:  # closing-line value vs Kalshi's last pre-kickoff price (free) for games that have kicked off
-        from . import pricelog
+        from . import pricelog, props
         pricelog.grade_kalshi(max_games=25)
+        props.grade_kalshi(max_rows=150)
     except Exception as e:
         print(f"  ! Kalshi closing prices: {e}")
     res.scores_at = pd.Timestamp.now()
@@ -365,8 +385,11 @@ def _attach_espn(details, espn_games, soccer_teams):
 
 
 def describe_bet(p: dict) -> str:
-    """Plain-English bet, e.g. 'TB +4.5', 'Chelsea to win', 'Over 2.5 goals'."""
+    """Plain-English bet, e.g. 'TB +4.5', 'Chelsea to win', 'Over 2.5 goals', 'Bryce Young over 233.5 passing yards'."""
     m, s, line = p["market"], str(p["selection"]), p.get("line")
+    if m == "PROP":
+        from . import props
+        return props.describe(p)
     if m == "1X2":
         return {"H": f"{p['home']} to win", "D": "Draw", "A": f"{p['away']} to win"}.get(s, s)
     if m == "OU25":

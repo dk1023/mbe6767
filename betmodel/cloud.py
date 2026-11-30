@@ -54,7 +54,7 @@ KEEP_STATES = 4                            # newest data files kept on the relea
 SEED_EVERY_DAYS = 7                        # refresh the saved copy of the source files this often
 API = os.environ.get("ODDSEA_GITHUB_API") or "https://api.github.com"  # (override only for local tests)
 SETTINGS_KEYS = ("bankroll", "unit", "kelly_fraction", "max_stake_pct", "min_edge", "soccer_comps", "soccer_days",
-                 "pick_rules", "odds_source")
+                 "pick_rules", "odds_source", "props", "prop_rules")
 KINDS = {"run": "Running the model", "scores": "Updating scores and results", "history": "Rebuilding the model history"}
 # files uploaded as the code (never config.json, data/, snapshot/ or logs/)
 CODE = ("betmodel/*.py", "betmodel/*.json", "requirements.txt", "requirements-cloud.txt", "settings.json", "README.md",

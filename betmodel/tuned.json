@@ -10,5 +10,9 @@
     "total_blend_w": 0.15,
     "totals_adj": {"_note": "points added to the market-based total (situations.py): rain = mm/h at kickoff (max 3), windy = (mph - 7)/10, turf = 1 off grass. Fitted on 2014-26 closing totals; walk-forward it improved totals in 2018-22 and 2023-26. Re-checked Nov 2026 on the short-lead FORECASTS bets see (Open-Meteo historical forecasts, 2022-26, one season left out at a time): these coefficients beat ones fitted on the forecasts themselves (totals error 13.050 -> 12.967 vs 12.977) and still help in 2024-26 (12.952 -> 12.846), so they are kept. As bets, only rain + wind moves of 2+ points still beat the close in 2024-26 (63% of 19; 1-2 points: 42% of 33; day-ahead forecasts 48% of 21): see pick rules weather_min_pts / weather_hours in slate.py.",
                    "rain": -2.35, "windy": -1.52, "turf": 1.26}
+  },
+  "props": {
+    "kalshi_recal": {"_note": "Fallback for the player-props over-bias correction (props.py), used until the weekly refit has run: fair chance of 'yes' = 1/(1+exp(-(a + b*logit(Kalshi mid)))). Fitted Nov 30 2026 on 45,413 settled Kalshi NFL prop markets (Sep-Nov 2026, last quote before kickoff, bid/ask <= 4c), weeks weighted with an 8-week half-life. A 50% Kalshi over is really 48.1%, 70% is 67.9%, 30% is 28.8%. Walk-forward (each week fitted on the weeks before it) this cut the mid-range miss from 1-3 points a week to about half that.",
+                     "a": -0.0766, "b": 0.9753}
   }
 }

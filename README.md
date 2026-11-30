@@ -259,6 +259,9 @@ API's error message and carries on without it.
 | NFL official injury reports + snap counts | nflverse | 3 h |
 | **DraftKings prices** (NFL moneyline / spread / total; soccer result and main goal total) | ESPN public scoreboards (DraftKings is ESPN's odds provider) | 3 min |
 | **Sharp prices** (in place of Pinnacle): game winner, spread and total markets, used only when the bid/ask gap is 4 cents or less | Kalshi public market data (official API, no key); in spot checks within ~1–2 points of Pinnacle's no-vig prices | 3 min |
+| **DraftKings NFL player props** (over/unders and X+ milestones: passing, rushing, receiving, receptions, attempts, completions, interceptions, touchdowns) | DraftKings' public sportsbook feed (the JSON its own website reads; no account) | each run |
+| **Kalshi NFL player props** (the same players' X+ ladders) | Kalshi public market data | each run |
+| Player box scores (grading props) | ESPN public game summaries | after the game |
 | DraftKings / FanDuel / Pinnacle with update times (optional, off by default) | The Odds API (key, credits) | 1 h |
 | Kickoff wind forecast at open-air NFL stadiums | Open-Meteo (free, no key) | 3 h |
 | Player minutes, substitutions, xG / xA for every match since 2023-24 (lineup model) | FotMob public feed | new matches each run |
@@ -347,6 +350,45 @@ A bet is RECOMMENDED only when a DraftKings price passes all of these (rules in
 Stakes use the smaller of the blended and sharp-only chances. Games that don't pass still show a LEAN
 (with the reason it wasn't recommended) or a LEAST-BAD bet; those aren't expected to profit. Expect few
 or no picks on many days; that's by design.
+
+### Player props (NFL)
+
+Every run also prices every NFL player prop DraftKings lists (over/unders and "X+" milestones for passing,
+rushing and receiving yards, receptions, completions, attempts, interceptions, anytime and 2+ touchdowns)
+against Kalshi's price for the same player and number. DraftKings' "Over 204.5 passing yards" is Kalshi's
+"205+"; when Kalshi's ladder skips that number (it steps 25 yards for passing, 10 for rushing and receiving),
+the chance is read between the two steps either side (tested on Kalshi's own ladders: within about 1 point).
+There's no player model: as with game lines, the price is the evidence.
+
+**Kalshi's over bias.** Kalshi's prop prices were checked on every NFL prop it settled this season (45,413
+markets, its last price before kickoff with a tight quote). They're accurate overall (Brier score 0.150
+against 0.211 for no skill), with one consistent flaw: **overs are too dear**. Between 40% and 80%, the
+"yes" side came in about 2 points less often than its price, and from mid-October every week's 25-75%
+markets came in 1 to 3 points short. That's retail money buying overs, the well-known bias in player props.
+The bias drifted (+1.8 points in September, -2.0 in October, -3.1 in November), so the correction is refitted
+each week from newly settled games, weighted toward recent weeks. Fitted on the weeks before each week, it
+roughly halved the miss on the weeks it hadn't seen. A 50% Kalshi over is treated as about 48%.
+
+A prop is RECOMMENDED when DraftKings pays at least your minimum edge (NFL 3%; set `"props"` in
+`min_edge` to change it) more than **the lower of Kalshi's own chance and the bias-corrected one** (overs
+must win after the bias is taken out; unders get no credit for it), and (`props.PROP_RULES`; override with
+a `"prop_rules"` entry in config.json):
+
+- it still has an edge at the worse side of Kalshi's bid/ask, and Kalshi's quote is 4 cents wide or less;
+- the price is between -250 and +300, and the edge is 15% or less (bigger than that on a prop is a stale or
+  mismatched price);
+- the player isn't on ESPN's injury report (a questionable player's prices move on news; a player who
+  doesn't play is void at DraftKings);
+- one prop per player and at most three per game (props on one game move together), staked like any
+  other bet (quarter Kelly) but capped at 1 unit while the props record is new.
+
+Most DraftKings props sit 5-10% below Kalshi's price (that's its margin on props), so expect only a few a
+week, mostly in the days before Sunday when both have posted. Each game page lists its best prop prices
+against Kalshi's, with the reason any of them isn't a bet. Props are graded from ESPN's box score once the
+game is final (a player who didn't play is void) and checked against Kalshi's last price before kickoff
+(CLV). They count in the Pick tracker's record, with their own "Player props" tile. Every prop price
+within 5% of Kalshi's is logged with its edge, so which prop edges beat Kalshi's close can be checked later.
+Turn props off with `"props": false` in config.json.
 
 **Price log.** Every run saves every book's pre-game price with the edge the model saw (about 300 prices
 a run). **Kalshi closing prices:** on the first run or free score update after kickoff, each logged

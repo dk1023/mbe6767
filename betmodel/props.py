@@ -1,0 +1,915 @@
+"""NFL player props: DraftKings' prices checked against Kalshi's player-prop prices (both free, no keys).
+
+  DraftKings  its public sportsbook feed (the JSON its own website reads; no account): every player's over/under
+              line and 'X+' milestone ladder for passing, rushing and receiving yards, receptions, completions,
+              attempts, interceptions and touchdowns (anytime, 2+).
+  Kalshi      the same player's ladder ('250+ passing yards', '6+ receptions', '1+ touchdown'), quoted by market
+              makers. Its last prices before kickoff this season matched what happened (README: Player props), so
+              it is the sharp price here as it is for game lines.
+
+Every DraftKings price becomes 'the player gets at least k' (Over 204.5 = 205+; a 40+ milestone = 40+) and is priced
+from Kalshi's ladder: the same step when Kalshi lists it, else read between the steps either side (on the log-odds
+scale, steps no wider than the stat's max step). A prop is RECOMMENDED when DraftKings pays at least your minimum
+edge more than Kalshi's price says, like every other bet, and also (PROP_RULES):
+  * it still pays more at the worse side of Kalshi's bid/ask, so a wide quote can't make the edge
+  * the price is between -250 and +300, and the edge isn't implausibly big (a stale or mismatched price)
+  * the player isn't on the injury report (his prices move on news; a player who doesn't play is void)
+  * one prop per player and at most `per_game` per game (props on one game move together), staked like any other
+    bet but capped at `max_units` while the props record is new
+There is no player model: the decision is the price check alone (the game model can't speak to one player).
+"""
+from __future__ import annotations
+
+import json
+import math
+import re
+import time
+import unicodedata
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pandas as pd
+
+from . import db, odds as O
+
+DK_API = "https://sportsbook-nash.draftkings.com/api/sportscontent/dkusny/v1"
+DK_NFL = 88808
+KALSHI_API = "https://api.elections.kalshi.com/trade-api/v2"
+ESPN_SUMMARY = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary?event={}"
+
+# stat: (label, short label, DraftKings category, its over/under subcategory, its milestone subcategory,
+#        Kalshi series, widest Kalshi step read between)
+STATS = {
+    "pass_yds": ("passing yards", "pass yds", 1000, 9524, 16569, "KXNFLPASSYDS", 25),
+    "pass_tds": ("passing TDs", "pass TDs", 1000, 9525, 16568, "KXNFLPASSTDS", 1),
+    "pass_cmp": ("completions", "completions", 1000, 9522, 16889, "KXNFLPASSCOMP", 5),
+    "pass_att": ("pass attempts", "pass attempts", 1000, 9517, 16888, "KXNFLPASSATT", 5),
+    "pass_int": ("interceptions thrown", "INTs", 1000, 15937, 16819, "KXNFLPASSINT", 1),
+    "rush_yds": ("rushing yards", "rush yds", 1001, 9514, 16571, "KXNFLRSHYDS", 20),
+    "rush_att": ("rush attempts", "carries", 1001, 9518, 16820, "KXNFLRSHATT", 3),
+    "rec_yds": ("receiving yards", "rec yds", 1342, 14114, 16570, "KXNFLRECYDS", 20),
+    "rec": ("receptions", "catches", 1342, 14115, 16821, "KXNFLREC", 1),
+    "rr_yds": ("rushing + receiving yards", "rush+rec yds", 1001, 9523, 16572, "KXNFLRRYDS", 30),
+    "td": ("touchdowns", "TDs", 1003, None, 12438, "KXNFLTD", 1),
+}
+TD_MARKETS = {"Anytime Touchdown Scorer": 1, "Score 2 or More": 2}  # DraftKings TD-scorer markets used (k)
+DK_CODES = {"LAR": "LA", "WSH": "WAS", "JAC": "JAX"}      # DraftKings / Kalshi team codes -> nflverse
+K_TEAMS = ["ARI", "ATL", "BAL", "BUF", "CAR", "CHI", "CIN", "CLE", "DAL", "DEN", "DET", "GB", "HOU", "IND", "JAC", "KC",
+           "LV", "LAC", "LAR", "MIA", "MIN", "NE", "NO", "NYG", "NYJ", "PHI", "PIT", "SF", "SEA", "TB", "TEN", "WSH"]
+MAX_GAP = 0.04   # widest Kalshi bid/ask used (dollars on a $1 contract), as for game lines
+LOG_EDGE = -0.05  # price log: DraftKings prices within 5% of Kalshi's (the rest are DraftKings' margin, not news)
+# Rules a prop must pass to be RECOMMENDED (on top of the minimum edge; settings.json "prop_rules" overrides)
+PROP_RULES = {"min_odds": 1.40, "max_odds": 4.0, "min_prob_gap": 0.010, "max_edge": 0.15, "per_game": 3,
+              "max_units": 1.0, "skip_injured": True}
+OK_STATUS = {"", "active", "probable"}  # injury-report statuses that still count as 'not on the report'
+
+
+def rules(cfg: dict) -> dict:
+    return {**PROP_RULES, **((cfg or {}).get("prop_rules") or {})}
+
+
+def min_edge(cfg: dict) -> float:
+    me = (cfg or {}).get("min_edge") or {}
+    return float(me.get("props", me.get("nfl", 0.03)))
+
+
+def enabled(cfg: dict) -> bool:
+    return bool((cfg or {}).get("props", True))
+
+
+# ------------------------------------------------------------------------------------------------ fetching
+_MEM: dict = {}  # url -> (time, json): this run's pages only (they're big and change by the minute: not stored)
+
+
+def _get(url: str, ttl: float = 170):
+    hit = _MEM.get(url)
+    if hit and time.time() - hit[0] < ttl:
+        return hit[1]
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (oddsea)", "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        js = json.loads(r.read())
+    _MEM[url] = (time.time(), js)
+    return js
+
+
+def norm(name) -> str:
+    """Player name for matching across DraftKings, Kalshi and ESPN: 'D.J. Moore' = 'DJ Moore',
+    'Travis Etienne Jr.' = 'Travis Etienne', 'Amon-Ra St. Brown' = 'amon ra st brown'."""
+    s = unicodedata.normalize("NFKD", str(name or "")).encode("ascii", "ignore").decode().lower()
+    s = re.sub(r"[.'’`]", "", s)
+    s = re.sub(r"[^a-z0-9]+", " ", s)
+    return " ".join(w for w in s.split() if w not in {"jr", "sr", "ii", "iii", "iv", "v"})
+
+
+def _dec(sel: dict):
+    try:
+        v = float(sel.get("trueOdds"))
+        if v > 1:
+            return v
+    except (TypeError, ValueError):
+        pass
+    try:  # the displayed American price (DraftKings writes minus as U+2212)
+        return O.parse_odds(str((sel.get("displayOdds") or {}).get("american")).replace("−", "-"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _ko(t):
+    try:
+        t = pd.Timestamp(t)
+    except (TypeError, ValueError):
+        return None
+    return t.tz_convert("UTC").tz_localize(None) if t.tzinfo is not None else t
+
+
+def _parse_dk(js: dict, stat: str, kind: str) -> list[dict]:
+    events = {}
+    for e in js.get("events") or []:
+        teams = {p.get("venueRole"): (p.get("metadata") or {}).get("shortName") for p in e.get("participants") or []}
+        h, a = teams.get("Home"), teams.get("Away")
+        if h and a:
+            events[str(e.get("id"))] = (DK_CODES.get(h, h), DK_CODES.get(a, a), _ko(e.get("startEventDate")))
+    markets = {}
+    for m in js.get("markets") or []:
+        k = None
+        if kind == "td":
+            k = TD_MARKETS.get((m.get("marketType") or {}).get("name") or "")
+            if k is None:
+                continue
+        markets[str(m.get("id"))] = (str(m.get("eventId")), k)
+    out = []
+    for s in js.get("selections") or []:
+        mk = markets.get(str(s.get("marketId")))
+        ev = events.get(mk[0]) if mk else None
+        players = [p for p in s.get("participants") or [] if p.get("type") == "Player"]
+        if ev is None or len(players) != 1:
+            continue
+        dec = _dec(s)
+        if not dec or dec <= 1:
+            continue
+        if kind == "ou":
+            lab = str(s.get("outcomeType") or s.get("label") or "").lower()
+            try:
+                pts = float(s.get("points"))
+            except (TypeError, ValueError):
+                continue
+            if lab not in ("over", "under") or abs(pts % 1 - 0.5) > 1e-9:
+                continue  # whole-number lines can push: left out
+            k, side = int(round(pts + 0.5)), lab.upper()
+        elif kind == "ms":
+            try:
+                k, side = int(s.get("milestoneValue")), "OVER"
+            except (TypeError, ValueError):
+                continue
+        else:
+            k, side = mk[1], "OVER"
+        p = players[0]
+        role = p.get("venueRole")
+        h, a, ko = ev
+        out.append({"stat": stat, "kind": kind, "player": p.get("name"), "pn": norm(p.get("name")),
+                    "team": h if role == "HomePlayer" else a if role == "AwayPlayer" else None,
+                    "home": h, "away": a, "kickoff": ko, "k": k, "side": side, "line": k - 0.5,
+                    "odds": float(dec), "book": "draftkings"})
+    return out
+
+
+def dk_offers() -> tuple[list[dict], list[str]]:
+    """Every DraftKings NFL player-prop price it lists for games that haven't started, as 'at least k' offers."""
+    jobs = []
+    for stat, (_, _, cat, ou, ms, _, _) in STATS.items():
+        if ou:
+            jobs.append((stat, "ou", cat, ou))
+        if ms:
+            jobs.append((stat, "td" if stat == "td" else "ms", cat, ms))
+
+    def one(job):
+        stat, kind, cat, sub = job
+        try:
+            return _parse_dk(_get(f"{DK_API}/leagues/{DK_NFL}/categories/{cat}/subcategories/{sub}"), stat, kind), None
+        except Exception as e:
+            return [], f"{STATS[stat][0]} ({kind}): {type(e).__name__}: {e}"
+    now = pd.Timestamp.now(tz="UTC").tz_localize(None)
+    out, errs = [], []
+    with ThreadPoolExecutor(4) as ex:
+        for rows, err in ex.map(one, jobs):
+            out += [r for r in rows if r["kickoff"] is not None and r["kickoff"] > now]
+            if err:
+                errs.append(err)
+    return out, errs
+
+
+def _split_teams(s: str):
+    for i in (2, 3):
+        a, h = s[:i], s[i:]
+        if a in K_TEAMS and h in K_TEAMS:
+            return a, h
+    return None
+
+
+def _kalshi_series(series: str) -> list[dict]:
+    out, cur = [], ""
+    for _ in range(20):
+        js = _get(f"{KALSHI_API}/markets?series_ticker={series}&status=open&limit=1000" + (f"&cursor={cur}" if cur else ""))
+        out += [{k: m.get(k) for k in ("ticker", "event_ticker", "yes_sub_title", "floor_strike", "yes_bid_dollars",
+                                       "yes_ask_dollars")} for m in js.get("markets") or []]
+        cur = js.get("cursor") or ""
+        if not cur:
+            break
+    return out
+
+
+def kalshi_ladders() -> tuple[dict, list[str]]:
+    """{(home, away, stat, player): {'series', 'team', 'date', 'steps': {k: (bid, ask, ticker)}}} for every open
+    Kalshi NFL player-prop market (k = 'at least k')."""
+    def one(stat):
+        try:
+            return stat, _kalshi_series(STATS[stat][5]), None
+        except Exception as e:
+            return stat, [], f"{STATS[stat][5]}: {type(e).__name__}: {e}"
+    out, errs = {}, []
+    with ThreadPoolExecutor(4) as ex:
+        for stat, ms, err in ex.map(one, STATS):
+            if err:
+                errs.append(err)
+            for m in ms:
+                code = str(m.get("event_ticker") or "").split("-", 1)[-1]   # 26DEC03KCLAR: date, away, home
+                tm = _split_teams(code[7:])
+                parts = str(m.get("ticker") or "").split("-")
+                if not tm or len(parts) < 4 or m.get("floor_strike") is None:
+                    continue
+                a_k, h_k = tm
+                pc = parts[2]
+                team = max((t for t in (a_k, h_k) if pc.startswith(t)), key=len, default=None)
+                name = str(m.get("yes_sub_title") or "").split(":")[0].strip()
+                try:
+                    b, a = float(m["yes_bid_dollars"]), float(m["yes_ask_dollars"])
+                except (TypeError, ValueError, KeyError):
+                    continue
+                home, away = DK_CODES.get(h_k, h_k), DK_CODES.get(a_k, a_k)
+                rec = out.setdefault((home, away, stat, norm(name)), {
+                    "series": STATS[stat][5], "team": DK_CODES.get(team, team) if team else None, "name": name,
+                    "date": code[:7], "steps": {}})
+                rec["steps"][int(round(float(m["floor_strike"]) + 0.5))] = (b, a, m["ticker"])
+    return out, errs
+
+
+# ------------------------------------------------------------------------------------------------ Kalshi's over bias
+# Kalshi's prop prices this season were accurate overall (45,413 settled markets, Brier 0.150 vs 0.211 for no
+# skill), but its 'yes' side - the over - was too dear: from mid-October every week's 25-75% markets came in 1 to
+# 3 points below their price (retail buys overs). A correction fitted on the weeks before each week, weighted to
+# recent ones, roughly halved that miss on the weeks it hadn't seen. So a prop's edge must hold against BOTH
+# Kalshi's own price and the corrected one: overs must beat the price after the bias is taken out, unders get no
+# credit for it. The correction refits itself weekly from newly settled games (the season so far ships in
+# prop_calib_seed.json).
+SEED = Path(__file__).with_name("prop_calib_seed.json")
+CALIB_HL = 8.0     # weeks: half-life of the weights (the bias drifted through the season)
+CALIB_DAYS = 6.5   # refit at most this often (a refit reads only the games settled since the last one)
+CALIB_BOUNDS = {"a": (-0.25, 0.10), "b": (0.85, 1.10)}
+CALIB_MIN_N = 5000
+_RECAL: dict = {}
+
+
+def _logit(p: float) -> float:
+    p = min(max(p, 1e-4), 1 - 1e-4)
+    return math.log(p / (1 - p))
+
+
+def _inv(x: float) -> float:
+    return 1 / (1 + math.exp(-x))
+
+
+def recal() -> tuple[float, float]:
+    """(a, b): the fair chance of 'yes' = 1 / (1 + exp(-(a + b * logit(Kalshi's price)))). (0, 1) = no change."""
+    if "ab" not in _RECAL:
+        hit = db.cache_get("props:recal", 24 * 365)
+        if hit and "a" in hit:
+            _RECAL["ab"] = (float(hit["a"]), float(hit["b"]))
+        else:
+            t = _tuned().get("kalshi_recal") or {}
+            _RECAL["ab"] = (float(t.get("a", 0.0)), float(t.get("b", 1.0)))
+    return _RECAL["ab"]
+
+
+def corrected(p_yes: float) -> float:
+    a, b = recal()
+    return _inv(a + b * _logit(p_yes))
+
+
+def _tuned() -> dict:
+    try:
+        return json.loads(Path(__file__).with_name("tuned.json").read_text()).get("props", {})
+    except (OSError, ValueError):
+        return {}
+
+
+def _week(day: pd.Timestamp) -> str:
+    """NFL week label: the Tuesday it starts on."""
+    return (day - pd.Timedelta(days=(day.dayofweek - 1) % 7)).strftime("%Y-%m-%d")
+
+
+def _fit(cells: list, hl: float = CALIB_HL) -> tuple[float, float, int]:
+    """Weighted logistic fit of yes ~ a + b * logit(mid) over (week, mid, n, yes) cells, recent weeks weighted up."""
+    import numpy as np
+    c = pd.DataFrame(cells, columns=["wk", "mid", "n", "yes"])
+    c = c[(c["mid"] > 0) & (c["mid"] < 1)]
+    if c.empty:
+        return 0.0, 1.0, 0
+    wk = pd.to_datetime(c["wk"])
+    w = 0.5 ** ((wk.max() - wk).dt.days.values / 7.0 / hl)
+    x = np.log(c["mid"].values / (1 - c["mid"].values))
+    n, yes = c["n"].values * w, c["yes"].values * w
+    a, b = 0.0, 1.0
+    for _ in range(60):
+        p = 1 / (1 + np.exp(-(a + b * x)))
+        g = np.array([np.sum(yes - n * p), np.sum((yes - n * p) * x)])
+        ww = n * p * (1 - p)
+        H = np.array([[ww.sum(), (ww * x).sum()], [(ww * x).sum(), (ww * x * x).sum()]]) + 1e-9 * np.eye(2)
+        s = np.linalg.solve(H, g)
+        a, b = a + s[0], b + s[1]
+        if np.abs(s).max() < 1e-10:
+            break
+    return float(a), float(b), int(c["n"].sum())
+
+
+def _kickoffs() -> dict:
+    """{(ET date 'YYYY-MM-DD', away, home): kickoff UTC} from nflverse's schedule (the run's cached copy)."""
+    from .nfl import DATA_DIR
+    try:
+        g = pd.read_csv(DATA_DIR / "games.csv", usecols=["gameday", "gametime", "away_team", "home_team", "season"])
+    except (OSError, ValueError):
+        return {}
+    g = g[g["season"] >= pd.Timestamp.now().year - 1]
+    out = {}
+    for r in g.itertuples():
+        try:
+            t = pd.Timestamp(f"{r.gameday} {r.gametime}").tz_localize("America/New_York").tz_convert("UTC")
+        except Exception:
+            continue
+        out[(str(r.gameday)[:10], r.away_team, r.home_team)] = t
+    return out
+
+
+def _new_cells(done: set, since: str) -> tuple[list, list]:
+    """(cells, event codes read) for games settled since `since` that aren't in `done` yet: each market's last
+    bid/ask before kickoff (tight quotes only) and whether it settled yes."""
+    t0 = int((pd.Timestamp(since) - pd.Timedelta(days=3)).tz_localize("UTC").timestamp())
+    cutoff = pd.Timestamp.now().normalize() - pd.Timedelta(days=2)  # give every market of a game time to settle
+    ko = _kickoffs()
+    ev = {}
+    for stat in STATS:
+        cur = ""
+        for _ in range(30):
+            js = _get(f"{KALSHI_API}/markets?series_ticker={STATS[stat][5]}&status=settled&min_close_ts={t0}"
+                      f"&limit=1000" + (f"&cursor={cur}" if cur else ""), ttl=3600)
+            for m in js.get("markets") or []:
+                code = str(m.get("event_ticker") or "").split("-", 1)[-1]
+                if m.get("result") in ("yes", "no") and code not in done:
+                    ev.setdefault((STATS[stat][5], code), {})[m["ticker"]] = m["result"] == "yes"
+            cur = js.get("cursor") or ""
+            if not cur:
+                break
+    cells, read = {}, set()
+    for (series, code), res in ev.items():
+        try:
+            day = pd.to_datetime(code[:7], format="%y%b%d")
+        except ValueError:
+            read.add(code)
+            continue
+        tm = _split_teams(code[7:])
+        if day > cutoff:
+            continue
+        k = ko.get((day.strftime("%Y-%m-%d"), *(DK_CODES.get(t, t) for t in tm))) if tm else None
+        if k is None:
+            read.add(code)
+            continue
+        end = int(k.timestamp())
+        try:
+            js = _get(f"{KALSHI_API}/series/{series}/events/{series}-{code}/candlesticks?start_ts={end - 3 * 3600}"
+                      f"&end_ts={end}&period_interval=60", ttl=3600)
+        except Exception:
+            continue  # tried again on the next refit
+        read.add(code)
+        for tk, cs in zip(js.get("market_tickers") or [], js.get("market_candlesticks") or []):
+            if tk not in res:
+                continue
+            for c in reversed(cs or []):
+                if int(c.get("end_period_ts") or 0) > end:
+                    continue
+                try:
+                    b, a = float(c["yes_bid"]["close_dollars"]), float(c["yes_ask"]["close_dollars"])
+                except (KeyError, TypeError, ValueError):
+                    break
+                if 0 < b <= a < 1 and a - b <= MAX_GAP + 1e-9:
+                    key = (_week(day), round((a + b) / 2, 3))
+                    n, y = cells.get(key, (0, 0))
+                    cells[key] = (n + 1, y + int(res[tk]))
+                break
+    return [[w, m, n, y] for (w, m), (n, y) in cells.items()], sorted(read)
+
+
+def recalibrate(force: bool = False) -> str:
+    """Refit the over-bias correction (at most every CALIB_DAYS): the season seed plus every game settled since.
+    Returns a note for the run ('' when it wasn't due)."""
+    hit = db.cache_get("props:recal", 24 * 365)
+    if hit and not force and time.time() - float(hit.get("at", 0)) < CALIB_DAYS * 86400:
+        return ""
+    try:
+        seed = json.loads(SEED.read_text())
+    except (OSError, ValueError):
+        seed = {"events": [], "cells": [], "through": "2026-09-01"}
+    with db.connect() as con:
+        con.execute("CREATE TABLE IF NOT EXISTS prop_calib (wk TEXT, mid REAL, n INTEGER, yes INTEGER)")
+        con.execute("CREATE TABLE IF NOT EXISTS prop_calib_events (code TEXT PRIMARY KEY, added TEXT)")
+        done = {r[0] for r in con.execute("SELECT code FROM prop_calib_events")} | set(seed["events"])
+        extra = [list(r) for r in con.execute("SELECT wk, mid, n, yes FROM prop_calib")]
+    try:
+        new, read = _new_cells(done, seed["through"])
+    except Exception as e:
+        new, read = [], []
+        print(f"  ! props correction: Kalshi's settled markets didn't load ({e})")
+    if new or read:
+        with db.connect() as con:
+            con.executemany("INSERT INTO prop_calib VALUES (?,?,?,?)", new)
+            con.executemany("INSERT OR IGNORE INTO prop_calib_events VALUES (?,?)", [(c, db.now()) for c in read])
+    a, b, n = _fit(seed["cells"] + extra + new)
+    ok = (n >= CALIB_MIN_N and CALIB_BOUNDS["a"][0] <= a <= CALIB_BOUNDS["a"][1]
+          and CALIB_BOUNDS["b"][0] <= b <= CALIB_BOUNDS["b"][1])
+    if not ok:
+        a, b = recal()  # keep the last good one
+    db.cache_put("props:recal", {"a": a, "b": b, "n": n, "at": time.time(), "ok": ok,
+                                 "games": len(done | set(read)), "new_games": len(read)})
+    _RECAL["ab"] = (a, b)
+    return (f"Player props: Kalshi's over bias refitted on {n:,} settled markets ({len(read)} new games): "
+            f"a 50% over is really {corrected(0.5):.1%}" + ("" if ok else " (outside the safe range: kept the last fit)"))
+
+
+def at_least(steps: dict, k: int, max_step: int):
+    """Kalshi's chance the player gets at least k: (mid, bid, ask, tickers, steps used) or None. Only tight quotes
+    are used; between two steps the chance is read on the log-odds scale."""
+    ok = {x: v for x, v in steps.items() if 0 < v[0] <= v[1] < 1 and v[1] - v[0] <= MAX_GAP + 1e-9}
+    if k in ok:
+        b, a, t = ok[k]
+        return (b + a) / 2, b, a, [t], [k]
+    lo, hi = [x for x in ok if x < k], [x for x in ok if x > k]
+    if not lo or not hi:
+        return None
+    k1, k2 = max(lo), min(hi)
+    if k2 - k1 > max_step:
+        return None
+    (b1, a1, t1), (b2, a2, t2) = ok[k1], ok[k2]
+    if (b2 + a2) > (b1 + a1):  # a higher step priced above a lower one: the ladder is out of date
+        return None
+    w = (k - k1) / (k2 - k1)
+    f = lambda p, q: _inv((1 - w) * _logit(p) + w * _logit(q))
+    return f((b1 + a1) / 2, (b2 + a2) / 2), f(b1, b2), f(a1, a2), [t1, t2], [k1, k2]
+
+
+def median(steps: dict):
+    """Where Kalshi's ladder crosses 50% (its median for the stat), or None."""
+    pts = sorted((k, (b + a) / 2) for k, (b, a, _) in steps.items() if 0 < b <= a < 1 and a - b <= MAX_GAP + 1e-9)
+    for (k1, p1), (k2, p2) in zip(pts, pts[1:]):
+        if p1 >= 0.5 >= p2 and p1 > p2:
+            return k1 + (k2 - k1) * (p1 - 0.5) / (p1 - p2) - 0.5
+    return None
+
+
+def injured(raw: dict | None) -> dict:
+    """{(team, player): status} from ESPN's injury report (QBs included), for statuses that count."""
+    out = {}
+    for team, rows in (raw or {}).items():
+        for r in rows or []:
+            st = str(r.get("status") or "").strip()
+            if st.lower() not in OK_STATUS:
+                out[(team, norm(r.get("player")))] = st
+    return out
+
+
+def evaluate(offers: list[dict], ladders: dict, cfg: dict, inj: dict) -> list[dict]:
+    """Offers that Kalshi prices, with Kalshi's chance for the side (p_raw: its own price; p_mkt: the lower of that
+    and the over-bias-corrected one; p_lo: the same at the worse side of its bid/ask), the edges, and why each
+    can't be a recommended bet ('' when it can)."""
+    r, me = rules(cfg), min_edge(cfg)
+    out = []
+    for o in offers:
+        lad = ladders.get((o["home"], o["away"], o["stat"], o["pn"]))
+        if not lad:
+            continue
+        got = at_least(lad["steps"], o["k"], STATS[o["stat"]][6])
+        if not got:
+            continue
+        mid, b, a, tks, ks = got
+        if o["side"] == "OVER":
+            p_raw, p, p_lo = mid, min(mid, corrected(mid)), min(b, corrected(b))
+        else:
+            p_raw = 1 - mid
+            p, p_lo = min(1 - mid, 1 - corrected(mid)), min(1 - a, 1 - corrected(a))
+        x = {**o, "p_raw": p_raw, "p_mkt": p, "p_lo": p_lo, "edge_mkt": p * o["odds"] - 1,
+             "edge_lo": p_lo * o["odds"] - 1,
+             "kref": {"s": lad["series"], "t": tks, "k": ks, "x": o["k"], "ko": str(o["kickoff"])},
+             "kmedian": median(lad["steps"])}
+        st = inj.get((o["team"], o["pn"])) or inj.get((lad.get("team"), o["pn"]))
+        gap = p - 1 / o["odds"]
+        if x["edge_mkt"] < me:
+            x["block"] = "below your minimum edge"
+        elif x["edge_lo"] <= 0:
+            x["block"] = "the edge disappears at the worse side of Kalshi's bid/ask"
+        elif x["edge_mkt"] > r["max_edge"]:
+            x["block"] = (f"an edge over {r['max_edge']:.0%} on a prop is almost always a stale or mismatched price, "
+                          "not a real one")
+        elif o["odds"] > r["max_odds"] + 1e-9:
+            x["block"] = f"longshot price (longer than {O.to_american(r['max_odds'])})"
+        elif o["odds"] < r["min_odds"] - 1e-9:
+            x["block"] = f"price shorter than {O.to_american(r['min_odds'])}: little to win for the risk"
+        elif gap < r["min_prob_gap"]:
+            x["block"] = f"its chance is only {100 * gap:.1f} points above the price's break-even, too thin to trust"
+        elif st and r["skip_injured"]:
+            x["block"] = f"{o['player']} is on the injury report ({st}): his prices move on news"
+        else:
+            x["block"] = ""
+        out.append(x)
+    return out
+
+
+def describe(p: dict) -> str:
+    """'Bryce Young over 233.5 passing yards', 'Jalen Coker 40+ receiving yards', 'Bucky Irving anytime TD'."""
+    player, stat, side, kind = split_selection(p.get("selection")) if "player" not in p else (
+        p["player"], p["stat"], p["side"], p.get("kind"))
+    lab = STATS.get(stat, (stat,))[0]
+    line = p.get("line")
+    k = int(round(float(line) + 0.5)) if line is not None and pd.notna(line) else None
+    if stat == "td":
+        return f"{player} anytime TD" if k == 1 and side == "OVER" else (
+            f"{player} {k}+ TDs" if side == "OVER" else f"{player} under {line:g} TDs")
+    if kind == "ms" and side == "OVER":
+        return f"{player} {k}+ {lab}"
+    return f"{player} {side.lower()} {line:g} {lab}"
+
+
+def selection(o: dict) -> str:
+    return f"{o['player']}|{o['stat']}|{o['side']}|{o['kind']}"
+
+
+def split_selection(s) -> tuple:
+    parts = (str(s or "").split("|") + ["", "", "", ""])[:4]
+    return parts[0], parts[1], parts[2] or "OVER", parts[3] or "ou"
+
+
+def why(p: dict) -> str:
+    """One plain sentence for a prop bet card."""
+    try:
+        need = 1 / p["odds"]
+        kp, raw, lo = p.get("p_mkt", p.get("model_prob")), p.get("p_raw"), p.get("p_lo")
+        kr = p.get("kref") or {}
+        kr = json.loads(kr) if isinstance(kr, str) else kr
+        ks = kr.get("k") or []
+        read = (" (read between its " + " and ".join(f"{x}+" for x in ks) + " prices)") if len(ks) == 2 else ""
+        bias = (f", {kp:.1%} after taking out its over bias" if raw is not None and raw - kp > 0.0005 else "")
+        med = p.get("kmedian")
+        stat = STATS.get(p.get("stat"), ("",))[0]
+        med_txt = (f" Kalshi's prices put his median near {med:.0f} {stat}." if med is not None and p.get("stat") != "td"
+                   else "")
+        worse = f"; still {lo:.1%} at the worse side of its bid/ask" if lo is not None else ""
+        return (f"Kalshi prices this at {raw if raw is not None else kp:.1%}{read}{bias}{worse}. DraftKings' "
+                f"{O.to_american(p['odds'])} needs {need:.1%}: edge {p['edge']:+.1%}.{med_txt}")
+    except Exception:
+        return ""
+
+
+# ------------------------------------------------------------------------------------------------ the run step
+def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=None) -> tuple[list, list[str]]:
+    """Price every NFL player prop DraftKings lists against Kalshi. Adds each game's props to its detail record
+    (d['props'], best edges first), logs the prices, and returns (recommended prop bets, notes)."""
+    if not enabled(cfg):
+        return [], []
+    from . import slate
+    offers, e1 = dk_offers()
+    if not offers:
+        return [], [f"Player props: DraftKings listed none on this run" + (f" ({e1[0]})" if e1 else "")]
+    ladders, e2 = kalshi_ladders()
+    inj = injured(raw_injuries)
+    ev = evaluate(offers, ladders, cfg, inj)
+    byg = {}
+    for d in details:
+        if d.get("sport") == "nfl":
+            byg[(d["home"], d["away"])] = d
+    r, unit = rules(cfg), cfg.get("unit", 10)
+    have = _logged_props()
+    cands, rows = [], []
+    now = pd.Timestamp.now(tz="UTC").tz_localize(None)
+    for (h, a), d in byg.items():
+        mine = [x for x in ev if x["home"] == h and x["away"] == a
+                and (d.get("kickoff") is None or abs(pd.Timestamp(d["kickoff"]) - x["kickoff"]) < pd.Timedelta(days=1))]
+        gd = pd.Timestamp(d["date"]).strftime("%Y-%m-%d")
+        # the game page: each player-stat-side's best DraftKings price, best edge first
+        best = {}
+        for x in mine:
+            key = (x["pn"], x["stat"], x["side"])
+            if key not in best or x["edge_mkt"] > best[key]["edge_mkt"]:
+                best[key] = x
+        shown = sorted(best.values(), key=lambda x: -x["edge_mkt"])
+        logged = have.get((gd, h, a), {})
+        picks_now, players = [], set()
+        for x in shown:  # one per player, at most per_game a game (counting props already logged on it)
+            if x["block"] or x["pn"] in players:
+                continue
+            prev = logged.get(x["pn"])
+            if prev is not None and prev != selection(x):
+                x["block"] = "already a tracked prop on this player for this game"
+                continue
+            if prev is None and len(set(logged) | players) >= r["per_game"]:
+                x["block"] = f"this game already has {r['per_game']} props (they move together)"
+                continue
+            players.add(x["pn"])
+            picks_now.append(x)
+        for x in picks_now:
+            units = min(slate.units_for(x["p_mkt"], x["odds"], cfg), float(r["max_units"]))
+            cands.append({"sport": "nfl", "comp": "NFL", "game_date": gd, "home": h, "away": a, "market": "PROP",
+                          "selection": selection(x), "line": x["line"], "odds": x["odds"], "book": "draftkings",
+                          "model_prob": x["p_mkt"], "fair_odds": 1 / max(x["p_mkt"], 1e-9), "edge": x["edge_mkt"],
+                          "stake": round(units * unit, 2), "units": units, "source": "auto",
+                          "kref": json.dumps(x["kref"]), "player": x["player"], "stat": x["stat"], "side": x["side"],
+                          "kind": x["kind"], "p_raw": x["p_raw"], "p_mkt": x["p_mkt"], "p_lo": x["p_lo"],
+                          "edge_lo": x["edge_lo"], "kmedian": x["kmedian"], "team": x["team"]})
+            x["rec"] = True
+        # the game page: prices that could be bets (inside the price window), recommended first, then best edge
+        page = [x for x in shown if r["min_odds"] - 1e-9 <= x["odds"] <= r["max_odds"] + 1e-9]
+        page.sort(key=lambda x: (not x.get("rec"), -x["edge_mkt"]))
+        d["props"] = [{**{k: x.get(k) for k in ("player", "team", "stat", "kind", "side", "k", "line", "odds", "p_raw",
+                                                "p_mkt", "p_lo", "edge_mkt", "edge_lo", "block", "rec", "kmedian")},
+                       "kref": x["kref"]} for x in page[:40]]
+        d["props_n"] = len(mine)
+        for x in mine:
+            if x["edge_mkt"] >= LOG_EDGE:
+                hrs = round((x["kickoff"] - now).total_seconds() / 3600, 2)
+                rows.append({"game_date": gd, "home": h, "away": a, "kickoff": str(x["kickoff"]), "hrs": hrs,
+                             "player": x["player"], "team": x["team"], "stat": x["stat"], "kind": x["kind"],
+                             "side": x["side"], "k": x["k"], "line": x["line"], "odds": x["odds"], "book": x["book"],
+                             "p_raw": x["p_raw"], "p_mkt": x["p_mkt"], "p_lo": x["p_lo"], "edge_mkt": x["edge_mkt"],
+                             "edge_lo": x["edge_lo"], "kref": json.dumps(x["kref"]), "rec": int(bool(x.get("rec")))})
+    try:  # the log must never break a run
+        save_prices(rows)
+    except Exception as e:
+        print(f"  ! prop price log: {e}")
+    priced = sum(1 for x in ev)
+    notes = [f"Player props: {len(offers):,} DraftKings prices, {priced:,} priced by Kalshi, "
+             f"{len(cands)} clear the bar"]
+    if e1 or e2:
+        notes.append("Player props: some lists didn't load (" + "; ".join((e1 + e2)[:3]) + ")")
+    return cands, notes
+
+
+def _logged_props() -> dict:
+    """{(game_date, home, away): {player: selection}} for props already logged (any status)."""
+    with db.connect() as con:
+        rows = con.execute("SELECT game_date, home, away, selection FROM picks WHERE market='PROP' "
+                           "AND source NOT IN ('lean', 'leastbad')").fetchall()
+    out = {}
+    for gd, h, a, s in rows:
+        out.setdefault((gd, h, a), {})[norm(split_selection(s)[0])] = s
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ price log
+PRICE_COLS = ["game_date", "home", "away", "kickoff", "hrs", "player", "team", "stat", "kind", "side", "k", "line",
+              "odds", "book", "p_raw", "p_mkt", "p_lo", "edge_mkt", "edge_lo", "kref", "rec"]
+PRICE_KEY = ["game_date", "home", "away", "player", "stat", "kind", "side", "k", "book"]
+SCHEMA = (f"CREATE TABLE IF NOT EXISTS prop_prices (snap_at TEXT, {', '.join(PRICE_COLS)}, "
+          "kclose REAL, kclv REAL, kgraded_at TEXT)")
+
+
+def save_prices(rows: list[dict]) -> None:
+    """Prop price log (DraftKings prices near or past Kalshi's): logged again only when the price or Kalshi's
+    chance moved, then graded against Kalshi's last price before kickoff (closing-line value)."""
+    if not rows:
+        return
+    t = db.now()
+    with db.connect() as con:
+        con.execute(SCHEMA)
+        con.execute(f"CREATE INDEX IF NOT EXISTS prop_key ON prop_prices ({', '.join(PRICE_KEY)})")
+        fresh = []
+        for r in rows:
+            last = con.execute(f"SELECT odds, p_mkt FROM prop_prices WHERE {' AND '.join(f'{c} IS ?' for c in PRICE_KEY)} "
+                               "ORDER BY rowid DESC LIMIT 1", [r.get(c) for c in PRICE_KEY]).fetchone()
+            if last and abs((last[0] or 0) - r["odds"]) < 1e-9 and abs((last[1] or 0) - r["p_mkt"]) < 0.005:
+                continue
+            fresh.append(r)
+        con.executemany(f"INSERT INTO prop_prices (snap_at, {', '.join(PRICE_COLS)}) VALUES (?, {', '.join('?' * len(PRICE_COLS))})",
+                        [(t, *[r.get(c) for c in PRICE_COLS]) for r in fresh])
+
+
+def prices_frame() -> pd.DataFrame:
+    with db.connect() as con:
+        con.execute(SCHEMA)
+        return pd.read_sql_query("SELECT rowid AS rid, * FROM prop_prices", con)
+
+
+def price_table() -> pd.DataFrame:
+    """Logged prop prices graded against Kalshi's close, by the edge seen at the time (each distinct price once)."""
+    from .pricelog import EDGE_BUCKETS, _bucket
+    d = prices_frame()
+    g = d[d["kclv"].notna()].sort_values("snap_at").drop_duplicates(PRICE_KEY + ["odds"]) if len(d) else d
+    if g.empty:
+        return pd.DataFrame()
+    key = g["edge_mkt"].map(lambda v: _bucket(v, EDGE_BUCKETS))
+    t = g.groupby(key).agg(prices=("kclv", "size"), avg_clv=("kclv", "mean"), beat=("kclv", lambda s: float((s > 0).mean())))
+    return t.reindex([b[2] for b in EDGE_BUCKETS if b[2] in t.index])
+
+
+def price_view():
+    """Price log card for props: which prop edges beat Kalshi's last price before kickoff."""
+    from htmltools import tags
+    d = prices_frame()
+    if d.empty:
+        return None
+    t = price_table()
+    head = tags.h6("Player props: which edges beat Kalshi's close")
+    stat = tags.div(f"{len(d):,} prop prices logged (DraftKings within 5% of Kalshi's price) · "
+                    f"{int(d['kclv'].notna().sum()):,} graded against Kalshi's last price before kickoff", class_="note")
+    if t.empty:
+        return tags.div(head, stat, class_="hcard")
+    rows = [tags.tr(tags.td(k), tags.td(f"{int(r.prices):,}"),
+                    tags.td(tags.span(f"{r.avg_clv:+.2%}", class_="ev-pos" if r.avg_clv > 0 else "ev-neg")),
+                    tags.td(f"{r.beat:.0%}")) for k, r in t.iterrows()]
+    return tags.div(head, stat, tags.div(tags.table(
+        tags.thead(tags.tr(*[tags.th(x) for x in ("Edge at the time", "Prices", "Avg CLV", "Beat the close")])),
+        tags.tbody(*rows), class_="bk"), class_="sect"), class_="hcard")
+
+
+# ------------------------------------------------------------------------------------------------ grading
+def _kalshi_close(kref: dict):
+    """Kalshi's chance at the bet's k from its last prices before kickoff (read between two steps the same way as
+    when the bet was priced), or None."""
+    from . import freeodds as F
+    ps = [F.close_mid(kref["s"], t, kref["ko"]) for t in kref.get("t") or []]
+    if not ps or any(p is None for p in ps):
+        return None
+    if len(ps) == 1:
+        return ps[0]
+    k1, k2 = kref["k"]
+    w = (kref["x"] - k1) / (k2 - k1)
+    return _inv((1 - w) * _logit(ps[0]) + w * _logit(ps[1]))
+
+
+def grade_kalshi(max_rows: int = 400) -> int:
+    """Closing-line value against Kalshi's last pre-kickoff price for prop bets and logged prop prices whose game
+    has kicked off. Returns how many got a value."""
+    now = pd.Timestamp.now(tz="UTC").tz_localize(None)
+    with db.connect() as con:
+        con.execute(SCHEMA)
+        picks = con.execute("SELECT id, selection, odds, kref FROM picks WHERE market='PROP' AND kgraded_at IS NULL "
+                            "AND kref IS NOT NULL").fetchall()
+        logs = con.execute("SELECT rowid, side, odds, kref FROM prop_prices WHERE kgraded_at IS NULL "
+                           "LIMIT ?", (max_rows,)).fetchall()
+    out = {"picks": [], "prop_prices": []}
+    cache = {}
+    for tbl, rows in (("picks", [(i, split_selection(s)[2], o, k) for i, s, o, k in picks]), ("prop_prices", logs)):
+        for rid, side, odds, kref in rows:
+            try:
+                kr = json.loads(kref)
+                ko = pd.Timestamp(kr["ko"])
+            except (TypeError, ValueError, KeyError):
+                out[tbl].append((None, None, rid))
+                continue
+            if ko > now - pd.Timedelta(minutes=10):
+                continue  # not started yet
+            key = json.dumps([kr.get("s"), kr.get("t"), kr.get("x"), kr.get("ko")])
+            if key not in cache:
+                try:
+                    cache[key] = _kalshi_close(kr)
+                except Exception:
+                    cache[key] = None
+            p = cache[key]
+            if p is not None and side == "UNDER":
+                p = 1 - p
+            out[tbl].append((None if p is None else float(p * odds - 1), None if p is None else float(p), rid))
+    t = db.now()
+    with db.connect() as con:
+        if out["picks"]:
+            con.executemany("UPDATE picks SET kclv=?, kclose=?, kgraded_at=? WHERE id=?",
+                            [(c, p, t, rid) for c, p, rid in out["picks"]])
+        if out["prop_prices"]:
+            con.executemany("UPDATE prop_prices SET kclv=?, kclose=?, kgraded_at=? WHERE rowid=?",
+                            [(c, p, t, rid) for c, p, rid in out["prop_prices"]])
+    return sum(1 for v in out.values() for c, _, _ in v if c is not None)
+
+
+def box_score(espn_id) -> dict | None:
+    """{player: {'passing': {...}, 'rushing': {...}, ...}} from ESPN's final box score (cached once final)."""
+    key = f"espn:box:{espn_id}"
+    hit = db.cache_get(key, 24 * 400)
+    if hit is not None:
+        return hit
+    js = _get(ESPN_SUMMARY.format(espn_id), ttl=60)
+    st = (((js.get("header") or {}).get("competitions") or [{}])[0].get("status") or {}).get("type") or {}
+    out = {}
+    for t in (js.get("boxscore") or {}).get("players") or []:
+        for c in t.get("statistics") or []:
+            labels = c.get("labels") or []
+            for a in c.get("athletes") or []:
+                nm = norm((a.get("athlete") or {}).get("displayName"))
+                out.setdefault(nm, {})[c.get("name")] = dict(zip(labels, a.get("stats") or []))
+    if st.get("completed") and out:
+        db.cache_put(key, out)
+    return out if st.get("completed") else None
+
+
+def _num(v) -> float:
+    try:
+        return float(str(v).split("/")[0])
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def stat_value(box: dict, player: str, stat: str):
+    """The player's number for a stat from a box score; None if he isn't in it (didn't play, or no stats at all)."""
+    s = box.get(norm(player))
+    if s is None:
+        return None
+    g = lambda cat, col: _num((s.get(cat) or {}).get(col, 0))
+    if stat == "pass_yds":
+        return g("passing", "YDS")
+    if stat == "pass_tds":
+        return g("passing", "TD")
+    if stat == "pass_int":
+        return g("passing", "INT")
+    if stat in ("pass_cmp", "pass_att"):
+        ca = str((s.get("passing") or {}).get("C/ATT", "0/0")).split("/")
+        try:
+            return float(ca[0] if stat == "pass_cmp" else ca[1])
+        except (IndexError, ValueError):
+            return 0.0
+    if stat == "rush_yds":
+        return g("rushing", "YDS")
+    if stat == "rush_att":
+        return g("rushing", "CAR")
+    if stat == "rec_yds":
+        return g("receiving", "YDS")
+    if stat == "rec":
+        return g("receiving", "REC")
+    if stat == "rr_yds":
+        return g("rushing", "YDS") + g("receiving", "YDS")
+    if stat == "td":  # scored by the player himself (rushing, receiving, returns); passing TDs don't count
+        return g("rushing", "TD") + g("receiving", "TD") + g("kickReturns", "TD") + g("puntReturns", "TD")
+    return None
+
+
+def _kalshi_result(ticker: str):
+    try:
+        m = _get(f"{KALSHI_API}/markets/{ticker}", ttl=600).get("market") or {}
+    except Exception:
+        return None
+    return m.get("result") or None
+
+
+def settle_pick(p, espn_index: dict | None):
+    """(status, score text, None, None, None) for a prop bet once its game is final, else None. A player who didn't
+    play is void (DraftKings' rule; Kalshi settles those at the pre-game price)."""
+    player, stat, side, _ = split_selection(p.selection)
+    e = (espn_index or {}).get((p.sport, p.home, p.away))
+    eid = e.get("espn_id") if e and e.get("state") == "post" else None
+    if eid is None:
+        eid = _find_final(p)
+    if eid is None:
+        return None
+    box = box_score(eid)
+    if box is None:
+        return None
+    lab = STATS.get(stat, (stat, stat))[1]
+    v = stat_value(box, player, stat)
+    if v is None:  # not in the box score: Kalshi's own settlement says whether he played
+        try:
+            kr = json.loads(p.kref) if getattr(p, "kref", None) else {}
+        except (TypeError, ValueError):
+            kr = {}
+        res = [(_kalshi_result(t), k) for t, k in zip(kr.get("t") or [], kr.get("k") or [])]
+        if any(r == "scalar" for r, _ in res):
+            return "void", f"{player} didn't play: void", None, None, None
+        x = kr.get("x")
+        yes_hi = [k for r, k in res if r == "yes" and x is not None and k >= x]
+        no_lo = [k for r, k in res if r == "no" and x is not None and k <= x]
+        if yes_hi or no_lo:
+            over = bool(yes_hi)
+            return ("won" if over == (side == "OVER") else "lost"), f"{player}: {'over' if over else 'under'} (Kalshi's result)", None, None, None
+        ko = pd.Timestamp(kr["ko"]) if kr.get("ko") else None
+        if ko is not None and pd.Timestamp.now(tz="UTC").tz_localize(None) - ko > pd.Timedelta(hours=40):
+            return "void", f"{player}: no stats found (didn't play): void", None, None, None
+        return None
+    line = float(p.line)
+    status = ("won" if v > line else "lost") if side == "OVER" else ("won" if v < line else "lost")
+    if abs(v - line) < 1e-9:
+        status = "push"
+    return status, f"{player}: {v:g} {lab}", None, None, None
+
+
+def _find_final(p):
+    """ESPN id of a finished NFL game not in the current run (an older week)."""
+    from . import espn
+    try:
+        days = [(pd.Timestamp(p.game_date) + pd.Timedelta(days=i)).strftime("%Y%m%d") for i in (0, 1)]
+        for e in espn.scoreboard("NFL", dates=days):
+            if e["home_name"] == p.home and e["away_name"] == p.away and e.get("state") == "post":
+                return e["espn_id"]
+    except Exception:
+        return None
+    return None

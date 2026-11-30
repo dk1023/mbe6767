@@ -57,6 +57,19 @@ def stats(d: pd.DataFrame) -> dict:
             "open": len(o), "open_stake": float(o["stake"].sum()) if len(o) else 0.0}
 
 
+def _prop_kpi(d: pd.DataFrame, unit: float, kpi):
+    """The player props' own record (they're in the totals too), once there are any."""
+    if not len(d) or not (d["market"] == "PROP").any():
+        return None
+    s = stats(d[d["market"] == "PROP"])
+    if not s["n"]:
+        return kpi("Player props", "-", f"{s['open']} open, none settled yet")
+    rec = f"{s['w']}-{s['l']}" + (f"-{s['p']}" if s["p"] else "")
+    clv = f" · CLV {s['clv']:+.1%}" if s["clv"] is not None else ""
+    return kpi("Player props", rec, f"{_money(s['pnl'])} ({s['pnl'] / unit:+.1f}u){clv}",
+               tone="pos" if s["pnl"] >= 0 else "neg")
+
+
 def _game_index(games) -> dict:
     out = {}
     for d in games or []:
@@ -102,13 +115,15 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
              "shown after kickoff: did your price beat Kalshi's last one?"),
             tone=("pos" if st["clv"] >= 0 else "neg") if st["n_clv"] else None),
         kpi("Open now", str(st["open"]), f"${st['open_stake']:,.2f} riding" if st["open"] else "none right now"),
+        _prop_kpi(d, unit, kpi),
         class_="rkpis")
     intro = tags.div(
         "Only bets that cleared your edge are tracked here: a DraftKings price that beats Kalshi's sharp no-vig price "
-        f"by at least {edge_txt}, with the model agreeing, no longshots and a tight Kalshi market. Every run checks "
-        "every price (every 2 hours, more often in the 6 hours before kickoffs, and whenever the phone page refreshes "
-        "itself), so new ones appear here and under Bets to take as soon as they're found. Expect only a few a week: "
-        "DraftKings' margin is built into its prices.",
+        f"by at least {edge_txt}, with the model agreeing, no longshots and a tight Kalshi market. NFL player props "
+        "count too: DraftKings' prop price against Kalshi's price for the same player (with Kalshi's over bias taken "
+        "out). Every run checks every price (every 2 hours, more often in the 6 hours before kickoffs, and whenever "
+        "the phone page refreshes itself), so new ones appear here and under Bets to take as soon as they're found. "
+        "Expect only a few a week: DraftKings' margin is built into its prices.",
         class_="note")
 
     gi = _game_index(games)

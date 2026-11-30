@@ -576,18 +576,39 @@ def keys_cmd(args):
     if not (tok and repo):
         print("GitHub:       not set up - needed to run the model on GitHub (phone page, automatic runs)")
     else:
+        def gh(method, path, body=None):
+            req = urllib.request.Request(
+                f"https://api.github.com/repos/{repo}{path}", method=method,
+                data=None if body is None else json.dumps(body).encode(),
+                headers={"Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json",
+                         "User-Agent": "betmodel", "Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return r.status, json.loads(r.read() or b"{}")
+            except urllib.error.HTTPError as e:
+                return e.code, {}
         try:
-            req = urllib.request.Request(f"https://api.github.com/repos/{repo}", headers={
-                "Authorization": f"Bearer {tok}", "Accept": "application/vnd.github+json", "User-Agent": "betmodel"})
-            info = json.loads(urllib.request.urlopen(req, timeout=20).read())
-            can_write = (info.get("permissions") or {}).get("push")
-            owner, name = repo.split("/", 1)
-            print(f"GitHub:       OK - repo {info.get('full_name')} ({'can upload' if can_write else 'NO upload permission'})."
-                  f" Page: https://{owner.lower()}.github.io/{name}/")
-            if not info.get("has_pages"):
-                print("              Turn on Pages: repo Settings > Pages > Source: GitHub Actions")
-        except urllib.error.HTTPError as e:
-            print(f"GitHub:       REJECTED ({e.code}) - check the token and that the repo is 'yourname/reponame'")
+            st, info = gh("GET", "")
+            if st != 200:
+                print(f"GitHub:       REJECTED ({st}) - check the key was copied exactly and the repo is 'yourname/reponame'")
+            else:
+                # What THIS key may do (the repo's own 'push' flag is the account's, not the key's): two requests that
+                # GitHub refuses before doing anything. It checks the key's permission first (403 = not allowed),
+                # then the request itself (422 = allowed, but there's no such branch / no such encoding).
+                run = gh("POST", "/actions/workflows/oddsea.yml/dispatches", {"ref": "oddsea-key-check-no-such-branch"})[0]
+                code = gh("POST", "/git/blobs", {"content": "", "encoding": "oddsea-key-check"})[0]
+                owner, name = repo.split("/", 1)
+                can = ("start runs" if run == 422 else "NOT start runs (it needs Actions: Read and write)" if run == 403
+                       else "start runs: not known yet (no workflow on GitHub; run the cloud setup)")
+                up = "upload code" if code == 422 else "NOT upload code (it needs Contents and Workflows: Read and write)"
+                print(f"GitHub:       OK - repo {info.get('full_name')}. This key can {can}, and can {up}."
+                      f" Page: https://{owner.lower()}.github.io/{name}/")
+                if code != 422:
+                    print("              To add them: github.com > Settings > Developer settings > Fine-grained tokens > "
+                          "this key > Edit > Repository permissions: Contents and Workflows: Read and write > Update "
+                          "(the key itself stays the same)")
+                if not info.get("has_pages"):
+                    print("              Turn on Pages: repo Settings > Pages > Source: GitHub Actions")
         except Exception as e:
             print(f"GitHub:       could not connect ({e})")
     k = conf.get("api_football_key") or ""
@@ -629,6 +650,26 @@ def pricelog_cmd(args):
     print(pricelog.text_report())
 
 
+def props_cmd(args):
+    """NFL player props right now: DraftKings' prices against Kalshi's (nothing logged), or refit the over bias."""
+    from . import nfl_injuries, odds as O, props as P, slate
+    if args.action == "calibrate":
+        print(P.recalibrate(force=True) or "nothing to refit")
+        return
+    c = cfg()
+    offers, e1 = P.dk_offers()
+    lad, e2 = P.kalshi_ladders()
+    ev = P.evaluate(offers, lad, c, P.injured(nfl_injuries.RAW))
+    r = P.rules(c)
+    ev = [x for x in ev if r["min_odds"] <= x["odds"] <= r["max_odds"]]
+    print(f"{len(offers):,} DraftKings prop prices, {len(ev):,} priced by Kalshi between "
+          f"{O.to_american(r['min_odds'])} and {O.to_american(r['max_odds'])}; minimum edge {P.min_edge(c):.0%}"
+          + (f"\n  ! {'; '.join((e1 + e2)[:3])}" if e1 or e2 else ""))
+    for x in sorted(ev, key=lambda x: -x["edge_mkt"])[:args.top]:
+        print(f"  {x['away']:>3} @ {x['home']:<3} {P.describe(x):46s} {O.to_american(x['odds']):>6}  Kalshi "
+              f"{x['p_raw']:.1%} -> {x['p_mkt']:.1%}  edge {x['edge_mkt']:+.1%}  {x['block'] or 'BET'}")
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["cloud"]:  # its own sub-commands (and their --help)
@@ -641,6 +682,11 @@ def main(argv=None):
     p = sp.add_parser("daily", help="grade picks, price today's NFL + soccer slates, log new picks")
     p.add_argument("--nfl-only", action="store_true"); p.add_argument("--soccer-only", action="store_true")
     p.set_defaults(fn=daily)
+
+    p = sp.add_parser("props", help="NFL player props now: DraftKings vs Kalshi (show), or refit Kalshi's over bias")
+    p.add_argument("action", nargs="?", default="show", choices=["show", "calibrate"])
+    p.add_argument("--top", type=int, default=25)
+    p.set_defaults(fn=props_cmd)
 
     p = sp.add_parser("scores", help="FREE update: ESPN scores, grade picks, compare with the model (no API credits)")
     p.set_defaults(fn=lambda a: print("\n".join(__import__("betmodel.engine", fromlist=["x"]).refresh_scores().notes)))

@@ -205,7 +205,8 @@ def grade_kalshi(max_games: int = 60) -> int:
             pd.read_sql_query(f"SELECT rowid AS rid, 'odds' AS tbl, {cols} FROM odds WHERE kgraded_at IS NULL "
                               f"AND book IN ({qs})", con, params=list(BETTABLE)),
             pd.read_sql_query(f"SELECT id AS rid, 'picks' AS tbl, {cols} FROM picks WHERE kgraded_at IS NULL "
-                              f"AND book IN ({qs})", con, params=list(BETTABLE))], ignore_index=True)
+                              f"AND market != 'PROP' AND book IN ({qs})", con, params=list(BETTABLE))],
+            ignore_index=True)  # player props are graded by props.grade_kalshi (their own Kalshi markets)
     if rows.empty:
         return 0
     km["ko"] = pd.to_datetime(km["kickoff"], errors="coerce")
@@ -302,6 +303,11 @@ def view():
     """The Pick tracker card: what the log holds, and once games close, which edges beat the closing line."""
     from htmltools import tags
     d = frame()
+    try:
+        from . import props
+        prop_card = props.price_view()
+    except Exception:
+        prop_card = None
     head = tags.h5("Price log: which edges beat the closing line", style="margin-top:26px")
     intro = tags.div("Every run saves every book's price with the edge the model saw. Once a game kicks off, each "
                      "DraftKings price is checked against Kalshi's last price before kickoff (the sharp close; "
@@ -309,7 +315,8 @@ def view():
                      "means prices like that beat the market, which is what to set the minimum edge from.",
                      class_="note")
     if d.empty:
-        return tags.div(head, intro, tags.div("Nothing logged yet: the next Run model starts it.", class_="empty"))
+        return tags.div(head, intro, tags.div("Nothing logged yet: the next Run model starts it.", class_="empty"),
+                        prop_card)
     g = graded(d)
     stat = tags.div(f"{len(d):,} prices logged from {d['snap_at'].nunique()} run(s) · "
                     f"{len(g):,} DraftKings prices graded so far", class_="pagehint", style="margin-top:8px")
@@ -318,7 +325,7 @@ def view():
             "Nothing graded yet. Prices are graded against Kalshi's closing price on the first free update or run "
             "after kickoff (all competitions, including the Champions and Europa League); games Kalshi doesn't "
             "list fall back to nflverse (NFL, the morning after) or football-data.co.uk (domestic soccer, about "
-            "twice a week).", class_="note"))
+            "twice a week).", class_="note"), prop_card)
 
     def tbl(by, first):
         t = table(g, by)
@@ -334,6 +341,6 @@ def view():
                                       class_="hcard"),
                              tags.div(tags.h6("By market"), tbl("market", "Market"), class_="hcard"),
                              tags.div(tags.h6("By time before kickoff"), tbl("hrs", "Logged"), class_="hcard"),
-                             class_="hcharts"),
+                             prop_card, class_="hcharts"),
                     tags.div("A few hundred graded prices per row before trusting a difference; small rows are noise.",
                              class_="note"))

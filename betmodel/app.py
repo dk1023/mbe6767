@@ -12,7 +12,7 @@ import numpy as np
 import pandas as pd
 from shiny import App, reactive, render, ui
 
-from . import cloud, db, engine, history as H, odds as O, slate, theme as T
+from . import cloud, db, engine, history as H, odds as O, props as PR, slate, theme as T
 
 LOCAL_TZ = _dt.datetime.now().astimezone().tzinfo
 BOOKS = {"draftkings": "DraftKings", "fanduel": "FanDuel", "pinnacle": "Pinnacle (sharp)", "kalshi": "Kalshi (sharp)",
@@ -816,7 +816,39 @@ def nfl_detail(d, unit):
                   "totals 15% / 85%, the mixes that tested best against closing lines. Positive EV in green.", class_="note")
     return ui.div(BACK, detail_header(d), head, reco_box(d, unit), bars, sim_section(d),
                   table("Spread", rows_s), table("Total", rows_t), table("Moneyline", rows_m),
-                  margins, inj, note, class_="detail")
+                  props_section(d), margins, inj, note, class_="detail")
+
+
+def props_section(d):
+    """Player props on an NFL game: each DraftKings price against Kalshi's chance for it, best edges first."""
+    ps = d.get("props") or []
+    if not ps:
+        if d.get("props_n") is None or d.get("started"):
+            return None
+        return ui.div(ui.h6("Player props"), ui.div(
+            "No player props to compare yet: DraftKings usually posts yards and receptions 2 to 4 days before kickoff, "
+            "and Kalshi lists the same players about then.", class_="note"), class_="sect")
+    me = PR.min_edge(slate.user_config())
+    rows = []
+    for x in ps[:12]:
+        raw, adj = x.get("p_raw"), x["p_mkt"]
+        k_txt = f"{raw:.1%}" + (f" → {adj:.1%}" if raw is not None and abs(raw - adj) >= 0.0005 else "")
+        blk = x.get("block") or ""
+        tag = (ui.span("RECOMMENDED", class_="kchip rec") if x.get("rec") else
+               None if blk.startswith("below") else ui.tags.small(f"Not a bet: {blk}", class_="muted"))
+        rows.append(ui.tags.tr(
+            ui.tags.td(ui.tags.b(PR.describe(x)), ui.tags.small(x.get("team") or ""), tag),
+            ui.tags.td(amer(x["odds"]), ui.tags.small(f"needs {1 / x['odds']:.1%}")),
+            ui.tags.td(k_txt, ui.tags.small(f"fair {amer(1 / adj)}" if adj > 0 else "")),
+            ui.tags.td(ev_span(x["edge_mkt"]))))
+    return ui.div(ui.h6("Player props: DraftKings vs Kalshi"), ui.tags.table(
+        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Kalshi", "Edge")])),
+        ui.tags.tbody(*rows), class_="bk"),
+        ui.div(f"The best {len(rows)} of {d.get('props_n', len(ps))} DraftKings prop prices on this game that Kalshi also "
+               f"prices. Most sit 5-10% below Kalshi: that's DraftKings' margin on props. A prop is recommended at +{me:.0%} "
+               "or more, measured after taking out Kalshi's over bias (its overs have hit 1-3 points less often than "
+               "priced) and still positive at the worse side of its bid/ask, priced -250 to +300, with the player not on "
+               "the injury report; one per player, at most three a game.", class_="note"), class_="sect")
 
 
 def soccer_detail(d, unit):
@@ -1252,18 +1284,21 @@ def server(input, output, session):
             units = p.get("units") or p["stake"] / unit
             gid = f"{p['sport']}|{p['home']}|{p['away']}"
             gd = next((x for x in r.games if engine.game_id(x) == gid), None)
-            wtxt = why_text(gd, p, "rec") if gd else ""
+            prop = p["market"] == "PROP"
+            wtxt = PR.why(p) if prop else (why_text(gd, p, "rec") if gd else "")
+            src = "Kalshi" if prop else "model"
             cards.append(ui.div(
                 ui.div(ui.span(f"{COMP_NAMES.get(p['comp'], p['comp'])} - {pd.Timestamp(p['game_date']):%a %d %b}"),
+                       " ", ui.span("PLAYER PROP", class_="badge-old") if prop else None,
                        " ", ui.span("NEW", class_="badge-new") if is_new else ui.span("tracked", class_="badge-old"),
                        class_="gtop"),
                 ui.div(match, style="margin-top:6px;font-weight:600"),
-                ui.div(ui.tags.b("Prediction: "), pred_text(gd), class_="note") if gd else None,
+                ui.div(ui.tags.b("Prediction: "), pred_text(gd), class_="note") if gd and not prop else None,
                 ui.div(engine.describe_bet(p), class_="bet"),
                 ui.div(f"{amer(p['odds'])} at {BOOKS.get(p['book'], p['book'])}"),
                 ui.div(f"{units:g}u  -  ${units * unit:,.2f}", class_="stake"),
                 ui.div(ui.tags.b("Why: "), wtxt, class_="why") if wtxt else None,
-                ui.div(ui.HTML(f"Edge <b>{p['edge']:+.1%}</b> - model {p['model_prob']:.1%} vs price {1 / p['odds']:.1%}"
+                ui.div(ui.HTML(f"Edge <b>{p['edge']:+.1%}</b> - {src} {p['model_prob']:.1%} vs price {1 / p['odds']:.1%}"
                                f"<br>Fair price {amer(1 / p['model_prob'])}; only bet at {amer(p['odds'])} or better"
                                f"<br><u>Open game page</u>"), class_="note"),
                 class_=f"bm-card {p['sport']}",

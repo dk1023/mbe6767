@@ -24,8 +24,8 @@ CREATE TABLE IF NOT EXISTS picks (
     created_at TEXT NOT NULL,
     sport TEXT NOT NULL, comp TEXT, game_date TEXT NOT NULL,
     home TEXT NOT NULL, away TEXT NOT NULL,
-    market TEXT NOT NULL,          -- 1X2 | OU25 | SPREAD | TOTAL | ML
-    selection TEXT NOT NULL,       -- H/D/A, OVER/UNDER, or team code
+    market TEXT NOT NULL,          -- 1X2 | OU25 | SPREAD | TOTAL | ML | PROP
+    selection TEXT NOT NULL,       -- H/D/A, OVER/UNDER, team code, or player|stat|side|kind (PROP)
     line REAL,                     -- spread/total line for the selection (NULL for 1X2/ML)
     odds REAL NOT NULL,            -- decimal price recorded
     book TEXT,
@@ -71,6 +71,8 @@ ODDS_EXTRA = {"kickoff": "TEXT", "hrs": "REAL", "updated": "TEXT", "p_fair": "RE
 KALSHI_EXTRA = {"kclv": "REAL", "kclose": "REAL", "kgraded_at": "TEXT"}
 # NFL: the rain / wind / turf points added to the total before the game (situations.py)
 PRED_EXTRA = {"total_adj": "REAL"}
+# player props (props.py): which Kalshi markets price the bet, as JSON {s: series, t: tickers, k: steps, x: k, ko}
+PROP_EXTRA = {"kref": "TEXT"}
 _migrated = False
 
 
@@ -80,7 +82,7 @@ def connect() -> sqlite3.Connection:
     con = sqlite3.connect(DB_PATH)
     con.executescript(SCHEMA)
     if not _migrated:
-        for table, cols in (("odds", {**ODDS_EXTRA, **KALSHI_EXTRA}), ("picks", KALSHI_EXTRA),
+        for table, cols in (("odds", {**ODDS_EXTRA, **KALSHI_EXTRA}), ("picks", {**KALSHI_EXTRA, **PROP_EXTRA}),
                             ("predictions", PRED_EXTRA)):
             have = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
             for c, t in cols.items():
@@ -263,6 +265,8 @@ def add_pick(p: dict) -> bool:
     with connect() as con:
         cur = con.execute(f"INSERT OR IGNORE INTO picks (created_at, {', '.join(PICK_COLS)}) "
                           f"VALUES (?, {', '.join('?' * len(PICK_COLS))})", [now(), *vals])
+        if cur.rowcount > 0 and p.get("kref"):  # a player prop: the Kalshi markets that price it
+            con.execute("UPDATE picks SET kref=? WHERE id=?", (p["kref"], cur.lastrowid))
         return cur.rowcount > 0
 
 

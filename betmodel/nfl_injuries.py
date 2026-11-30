@@ -84,6 +84,7 @@ def injury_index(seasons: list[int], max_age_h: float = 3) -> pd.DataFrame:
 
 DETAIL: pd.DataFrame | None = None  # player-level rows behind the latest injury index
 LIVE: dict = {}  # team -> [{player,pos,status,snap_share,group}] for the upcoming week (ESPN)
+RAW: dict = {}   # team -> [{player,pos,status}]: ESPN's whole list, QBs included (player props skip these players)
 
 
 def _norm(n: str) -> str:
@@ -95,8 +96,9 @@ def _norm(n: str) -> str:
 def apply_live(g: pd.DataFrame, live: dict, season: int, week: int) -> pd.DataFrame:
     """Overwrite this week's injury indices with ESPN's current statuses (final Friday designations,
     updated through game day). Players are weighted by recent snap share, exactly like history."""
-    global LIVE
+    global LIVE, RAW
     LIVE = {}
+    RAW = dict(live or {})
     try:
         snp = pd.read_csv(io.BytesIO(_get(SNAP_URL.format(y=season), DATA_DIR / f"snap_counts_{season}.csv", 3)))
     except Exception:
