@@ -555,8 +555,8 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
             class_=f"bm-card {p['sport']}", onclick=f"openGame({gi})" if gi is not None else None))
     bets = tags.div(*cards, class_="bm-cards") if cards else tags.div(
         "No bets cleared the minimum edge on this run. The model's best bet on every game is below.", class_="empty")
-    bets = tags.div(bets, A.price_checks_block(games), A.all_bets_table(games, lambda i, d: f"openGame({i})", unit,
-                                                                        res.ran_at))
+    bets = tags.div(bets, A.price_checks_block(games), A.sim_picks_block(games),
+                    A.all_bets_table(games, lambda i, d: f"openGame({i})", unit, res.ran_at))
 
     # tracker: only the bets that cleared the edge (the same view as the PC app's Pick tracker)
     from . import tracker as TR

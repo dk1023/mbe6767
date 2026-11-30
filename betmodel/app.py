@@ -816,7 +816,128 @@ def nfl_detail(d, unit):
                   "totals 15% / 85%, the mixes that tested best against closing lines. Positive EV in green.", class_="note")
     return ui.div(BACK, detail_header(d), head, reco_box(d, unit), bars, sim_section(d),
                   table("Spread", rows_s), table("Total", rows_t), table("Moneyline", rows_m),
-                  props_section(d), sim_lines_section(d), margins, inj, note, class_="detail")
+                  props_board(d), margins, inj, note, class_="detail")
+
+
+def sim_pick(x) -> dict:
+    """The simulation's side of one DraftKings line (the likelier one; 'YES' for an anytime TD), with its chance,
+    DraftKings' price for that side, Kalshi's chance for it (its own price, and the over-bias-corrected one used for
+    value), and the value of DraftKings' price at Kalshi's chance."""
+    p, kal = x.get("p_over"), x.get("kalshi")
+    if x["stat"] == "td":
+        side, ch, dk, ks = "YES", p, x.get("over_odds"), kal
+        kc = min(kal, PR.corrected(kal)) if kal is not None else None
+    elif p >= 0.5:
+        side, ch, dk, ks = "OVER", p, x.get("over_odds"), kal
+        kc = min(kal, PR.corrected(kal)) if kal is not None else None
+    else:
+        side, ch, dk = "UNDER", 1 - p, x.get("under_odds")
+        ks = None if kal is None else 1 - kal
+        kc = None if kal is None else min(1 - kal, 1 - PR.corrected(kal))
+    return {"side": side, "chance": ch, "dk": dk, "kal": ks, "kal_c": kc,
+            "value": kc * dk - 1 if kc is not None and dk else None}
+
+
+def _stat_label(x) -> str:
+    if x["stat"] == "td":
+        return "Anytime TD"
+    lab = PR.STATS.get(x["stat"], (x["stat"],))[0]
+    return lab[:1].upper() + lab[1:]
+
+
+def _avg(x) -> str:
+    return f"{x['mean']:.0f}" if x["mean"] >= 10 else f"{x['mean']:.1f}"
+
+
+def _bet_keys(d) -> set:
+    return {(x["player"], x["stat"], "YES" if x["stat"] == "td" else x["side"], round(float(x["line"]), 1))
+            for x in d.get("props") or [] if x.get("rec")}
+
+
+def props_board(d):
+    """Player props, sportsbook style: each player's DraftKings lines with the simulation's pick (side, chance, fair
+    price), Kalshi's chance for that side, and a BET tag where the line passes the Kalshi price check."""
+    from itertools import groupby
+    from . import playersim as PS
+    lines = [x for x in d.get("sim_lines") or [] if x.get("p_over") is not None]
+    if not lines:
+        return props_section(d)  # no simulation on this run: the price table (or price checks) alone
+    bets = _bet_keys(d)
+    checks = {(x["player"], x["stat"], x["side"], round(float(x["line"]), 1)): x for x in d.get("prop_checks") or []}
+    n = f"{PS.N_SIMS:,}"
+    body = []
+    for (team, player), xs in groupby(lines, key=lambda x: (x["team"], x["player"])):
+        xs = list(xs)
+        body.append(ui.tags.tr(ui.tags.td(ui.tags.b(player), ui.tags.small(f"{team} · {xs[0].get('pos') or ''}"),
+                                          colspan="3"), class_="pgroup"))
+        for x in xs:
+            s = sim_pick(x)
+            key = (x["player"], x["stat"], s["side"], round(float(x["line"]), 1))
+            if x["stat"] == "td":
+                dk_txt = [f"Yes {amer(x['over_odds'])}"] if x.get("over_odds") else ["no price seen"]
+                sims = f"scored in {x['p_over']:.0%} of sims"
+            else:
+                dk_txt = ([f"O {amer(x['over_odds'])}", ui.tags.br(), f"U {amer(x['under_odds'])}"]
+                          if x.get("over_odds") and x.get("under_odds") else ["line only, no price seen"])
+                sims = f"over in {x['p_over']:.0%} of sims"
+            tag = (ui.span(f"BET {s['side']}", class_="kchip rec") if key in bets else
+                   ui.span(f"CHECK {amer(checks[key]['need'])}", class_="kchip lean") if key in checks else None)
+            body.append(ui.tags.tr(
+                ui.tags.td(_stat_label(x) + ("" if x["stat"] == "td" else f" {x['line']:g}"),
+                           ui.tags.small(f"sim avg {_avg(x)}")),
+                ui.tags.td(*dk_txt, style="white-space:nowrap"),
+                ui.tags.td(ui.span(s["side"], class_="kchip lean"), ui.tags.b(f" {s['chance']:.0%} "), tag,
+                           ui.tags.small(f"fair {amer(1 / max(s['chance'], 1e-9))} · {sims}"),
+                           ui.tags.small((f"Kalshi {s['kal']:.0%}" + (f" · value {s['value']:+.1%}"
+                                                                      if s["value"] is not None else ""))
+                                         if s["kal"] is not None else "Kalshi: no price"))))
+    return ui.div(ui.h6("Player props"), ui.tags.table(
+        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Sim pick · Kalshi")])),
+        ui.tags.tbody(*body), class_="bk props"),
+        ui.div(f"Sim pick: the side the model's {n} simulated games favour, with its chance and fair price (each "
+               "player's earlier games, scaled to this game's expected score). Kalshi: its chance for that same side; "
+               "value is DraftKings' price at Kalshi's chance (its over bias taken out). BET: the line also beats "
+               "Kalshi's price by your minimum edge with every rule passing; those are the only props tracked. "
+               "CHECK: no DraftKings price was seen, so that's the price to look for in the app. On this season's "
+               "settled props the simulation was less accurate than Kalshi (Brier 0.164 vs 0.151), so a sim pick "
+               "on its own isn't a tested bet; it vetoes a bet when it gives that side 5 to 15 points less than Kalshi.",
+               class_="note"), class_="sect")
+
+
+def sim_picks_block(games):
+    """Bets to take: the simulation's picks that Kalshi agrees with and DraftKings prices at positive value (by
+    Kalshi's chance), best value first. Not tracked; the tracked props are the BET ones (cards above)."""
+    rows = []
+    for d in games:
+        if d.get("sport") != "nfl" or _kicked(d):
+            continue
+        bets = _bet_keys(d)
+        for x in d.get("sim_lines") or []:
+            if x.get("p_over") is None:
+                continue
+            s = sim_pick(x)
+            key = (x["player"], x["stat"], s["side"], round(float(x["line"]), 1))
+            if s["dk"] and s["kal"] is not None and s["kal"] >= 0.5 and s["value"] is not None and s["value"] > 0 \
+                    and key not in bets:
+                rows.append((s["value"], d, x, s))
+    if not rows:
+        return None
+    rows.sort(key=lambda t: -t[0])
+    body = []
+    for v, d, x, s in rows[:8]:
+        what = (f"{x['player']} anytime TD" if x["stat"] == "td" else
+                f"{x['player']} {s['side'].lower()} {x['line']:g} {_stat_label(x).lower()}")
+        body.append(ui.tags.tr(ui.tags.td(f"{d['away']} @ {d['home']}", ui.tags.small(when(d))),
+                               ui.tags.td(ui.span("SIM PICK", class_="kchip lean"), " ", ui.tags.b(what),
+                                          ui.tags.small(f"sim {s['chance']:.0%} · Kalshi {s['kal']:.0%}")),
+                               ui.tags.td(amer(s["dk"]), ui.tags.small(f"value {v:+.1%}"))))
+    return ui.div(ui.h6("Sim picks: player props the simulation and Kalshi both like"), ui.tags.table(
+        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Game", "Pick", "DraftKings")])),
+        ui.tags.tbody(*body), class_="bk"),
+        ui.div("The simulation's side, where Kalshi favours the same side and DraftKings' price is worth more than "
+               "Kalshi's chance says (value). These clear no minimum edge, so they're like leans: small stakes at most, "
+               "not tracked. A prop becomes a recommended bet (cards above) only when its value reaches your minimum "
+               "edge with every rule passing.", class_="note"), class_="sect panel")
 
 
 def _poss(name: str) -> str:
@@ -1351,7 +1472,7 @@ def server(input, output, session):
                                unit, r.ran_at)
         gidx = {engine.game_id(x): j for j, x in enumerate(r.games)}
         recs = engine.bettable(r)  # a recommendation whose game has kicked off stays on its game card
-        checks = price_checks_block(r.games)
+        checks = ui.div(price_checks_block(r.games), sim_picks_block(r.games))
         if not recs:
             c = slate.user_config()
             return ui.div(ui.div(ui.h4("No bets clear the bar right now"),

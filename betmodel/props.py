@@ -757,11 +757,13 @@ def sim_lines(rows: list[dict], games: dict, ladders: dict, pj) -> int:
     from . import playersim as PS
     if pj is None:
         return 0
-    want = {}
+    want, price = {}, {}
     for o in rows:
-        ou = o.get("kind") == "ou" and o.get("side", "OVER") == "OVER"
-        if ou or (o.get("kind") == "td" and o.get("k") == 1):
-            want.setdefault((o["home"], o["away"], o["pn"], o["team"], o["stat"]), {})[o["k"]] = o
+        key = (o["home"], o["away"], o["pn"], o["team"], o["stat"])
+        if o.get("kind") == "ou" or (o.get("kind") == "td" and o.get("k") == 1):
+            want.setdefault(key, {}).setdefault(o["k"], o)
+            if o.get("odds"):  # DraftKings' price on each side of the line (none when only ESPN's lines were seen)
+                price.setdefault(key + (o["k"],), {})[o.get("side", "OVER")] = float(o["odds"])
     out = {}
     for (h, a, pn, team, stat), ks in want.items():
         d = games.get((h, a))
@@ -778,9 +780,11 @@ def sim_lines(rows: list[dict], games: dict, ladders: dict, pj) -> int:
         lad = ladders.get((h, a, stat, pn))
         for k, o in ks.items():
             kal = at_least(lad["steps"], k, STATS[stat][6]) if lad else None
+            pr = price.get((h, a, pn, team, stat, k), {})
             out.setdefault((h, a), []).append({
                 "player": o["player"], "team": team, "pos": pos, "stat": stat, "line": k - 0.5, "k": k,
-                "p_over": ch.get(k), "mean": mean, "games": games_seen, "kalshi": kal[0] if kal else None})
+                "kind": o.get("kind"), "p_over": ch.get(k), "mean": mean, "games": games_seen,
+                "kalshi": kal[0] if kal else None, "over_odds": pr.get("OVER"), "under_odds": pr.get("UNDER")})
     n = 0
     for (h, a), xs in out.items():
         xs.sort(key=lambda x: (x["team"] != a, POS_ORDER.get(x["pos"], 4), x["player"],

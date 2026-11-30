@@ -384,6 +384,9 @@ table.bk td { border-bottom: 1px solid var(--line); padding: 9px 10px; vertical-
 table.bk tbody tr:last-child td { border-bottom: 0; }
 table.bk tbody tr:hover td { background: var(--surface-2); }
 table.bk td small { color: var(--muted); display: block; font-size: .76rem; margin-top: 1px; }
+table.props tr.pgroup td { background: var(--surface-2); padding-top: 11px; }
+table.props tr.pgroup td small { display: inline; margin-left: 8px; }
+table.props td .kchip { margin-right: 2px; }
 .ev-pos { color: var(--good-ink); font-weight: 800; }
 .ev-neg { color: var(--muted); }
 .inj { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
