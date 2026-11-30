@@ -287,6 +287,22 @@ def sim_section(d):
 KIND_LABEL = {"rec": "RECOMMENDED", "lean": "LEAN", "neg": "LEAST-BAD"}
 
 
+_PRE = {"mtime": None, "rows": {}}
+
+
+def _stored_pregame(d):
+    """The prediction saved before kickoff (database, pre-kickoff rows only) for a game, or None."""
+    try:
+        m = db.DB_PATH.stat().st_mtime
+    except OSError:
+        return None
+    if _PRE["mtime"] != m:
+        p = db.pre_game(db.predictions())
+        _PRE["rows"] = {(r.sport, r.game_date, r.home, r.away): r for r in p.itertuples()}
+        _PRE["mtime"] = m
+    return _PRE["rows"].get((d["sport"], pd.Timestamp(d["date"]).strftime("%Y-%m-%d"), d["home"], d["away"]))
+
+
 def game_prediction(d, blend: bool = True):
     """The call after simulating the game 100,000 times: the outcome that came up most often, and its most common
     final score (soccer: home win / draw / away win and scoreline). blend=True (the headline): the model blended
@@ -295,6 +311,19 @@ def game_prediction(d, blend: bool = True):
     from . import results as R
     names = {d["home"]: team_meta(d, "home")["name"], d["away"]: team_meta(d, "away")["name"]}
     key = pd.Timestamp(d["date"]).strftime("%Y-%m-%d")  # same seed as the Results page uses for this game
+    if not engine.priced_before_kickoff(d):  # numbers from after kickoff: only the prediction saved before it
+        r = _stored_pregame(d)
+        if r is None:
+            return None
+        if d["sport"] == "nfl":
+            mu, tau, p = r.model_margin, r.model_total, r.p_home
+            if blend:
+                mu, tau, p = R.blend_nfl(mu, tau, p, r.market_margin, r.market_total, r.m_home, r.total_adj)
+            return R.predict_nfl(d["home"], d["away"], mu, tau, p, names, key=key)
+        p3, target = [r.p_home, r.p_draw, r.p_away], None
+        if blend:
+            p3, target = R.blend_soccer(p3, [r.m_home, r.m_draw, r.m_away])
+        return R.predict_soccer(d["home"], d["away"], p3, [r.xg_home, r.xg_away], names, key=key, target=target)
     if d["sport"] == "nfl":
         mu, tau, p = d.get("mu_model"), d.get("tau_model"), d.get("win_model")
         if blend:
