@@ -372,6 +372,16 @@ money comes from the recommended bets, where DraftKings is out of line with Kals
 | Soccer rest days / fixture congestion | no change (0.96937 → 0.96934) | no |
 | Real xG (FotMob) for Champions / Europa League games | log-loss slightly better, Brier slightly worse: noise | no |
 | Player ratings from xG + xA, on-pitch xG impact | nothing beyond the missing-regulars signal | no |
+| NFL rain, wind and turf vs the closing total (rain/snow from the Open-Meteo archive at each kickoff, 2014-26) | totals error better in 2018-22 (-0.045) and 2023-26 (-0.081); when the adjustment is 2+ points the under/over was right 57% of 105 games | yes, on the total |
+| NFL snow, cold, night games | no signal against the close | no |
+| NFL travel distance, time zones crossed, West-coast teams in early games, Denver altitude, short weeks, byes, divisional games | the closing spread already prices them (every one slightly worse on unseen seasons) | no |
+
+**Weather.** In open-air games, heavy rain (1+ mm/h at kickoff) finished 4.6 points under the closing total on
+average (86 games since 2014), wind 15+ mph 1.5 under, and turf games 1 point over. The total now gets
+-2.35 points per mm/h of rain, -1.5 per 10 mph of wind above 7, and +1.3 on turf (`situations.py`, coefficients
+in `tuned.json`). Live runs use the Open-Meteo forecast for the game hours, so expect a smaller effect than these
+tests (which used the weather that actually happened). It moves the prediction and the over/under prices; it only
+creates a *recommended* bet if pick rule `weather_edges` is on.
 
 One more honest check: choosing the NFL model/market blend weights on 2019-23 and testing on 2024-26
 showed the model adds essentially nothing to the *closing* line (spread error 12.403 closing line
