@@ -152,7 +152,7 @@ def frame() -> pd.DataFrame:
             h = pd.read_sql_query("SELECT * FROM history", con)
     except Exception:
         h = pd.DataFrame(columns=COLS)
-    p = db.predictions()
+    p = db.pre_game(db.predictions())
     p = p[(p["state"] == "post") & p["home_score"].notna() & p["comp"].isin(list(COMPS))].copy()
     if len(p):
         nfl_season = lambda t: str(t.year if t.month >= 3 else t.year - 1)  # Jan/Feb games belong to the prior season

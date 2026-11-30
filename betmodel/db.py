@@ -184,16 +184,53 @@ PRED_COLS = ["sport", "comp", "game_date", "home", "away", "kickoff", "predicted
              "xg_home", "xg_away", "home_score", "away_score", "state", "espn_id", "total_adj"]
 
 
+def _utc(t) -> pd.Timestamp | None:
+    """A stored time as naive UTC (kickoffs are stored in UTC; aware stamps are converted). None if unknown."""
+    if t is None or (isinstance(t, str) and not t.strip()) or (isinstance(t, float) and pd.isna(t)):
+        return None
+    try:
+        t = pd.Timestamp(t)
+    except (TypeError, ValueError):
+        return None
+    if pd.isna(t):
+        return None
+    return t.tz_convert("UTC").tz_localize(None) if t.tzinfo is not None else t
+
+
+def kicked_off(kickoff) -> bool:
+    k = _utc(kickoff)
+    return k is not None and k <= pd.Timestamp.now(tz="UTC").tz_localize(None)
+
+
+RUN_TZ = "America/New_York"  # the clock run times (predicted_at) are written in: the GitHub runs set TZ to it
+
+
+def pre_game(p: pd.DataFrame) -> pd.DataFrame:
+    """Only predictions made BEFORE kickoff. (Until Nov 30 2026 the first run after kickoff could overwrite a
+    game's prediction with in-game prices, and a finished game ESPN no longer listed could be re-predicted
+    days later by a model that had seen its result; those rows are left out of every record.)"""
+    if p.empty or "predicted_at" not in p:
+        return p
+    ko = pd.to_datetime(p["kickoff"], errors="coerce", utc=True).dt.tz_localize(None)
+    at = pd.to_datetime(p["predicted_at"], errors="coerce")
+    at = at.dt.tz_localize(RUN_TZ, ambiguous="NaT", nonexistent="NaT").dt.tz_convert("UTC").dt.tz_localize(None)
+    late = ko.notna() & at.notna() & (at > ko)
+    return p[~late]
+
+
 def save_prediction(p: dict) -> None:
-    """Insert or refresh a game's pre-game prediction. Once a game has started, its prediction is frozen
-    and only the score/state fields are updated."""
+    """Insert or refresh a game's pre-game prediction. From kickoff on (by the kickoff time, or ESPN's state when
+    it says the game has started) the prediction is frozen: only the score and state are updated, and a run that
+    no longer sees the game never blanks them."""
+    started = p.get("state") in ("in", "post") or kicked_off(p.get("kickoff"))
     with connect() as con:
         cur = con.execute("SELECT state FROM predictions WHERE sport=? AND home=? AND away=? AND game_date=?",
                           (p["sport"], p["home"], p["away"], p["game_date"])).fetchone()
-        if not cur and p.get("state") in ("in", "post"):
+        if not cur and started:
             return  # no honest pre-game prediction exists for a game that had already started
-        if cur and cur[0] in ("in", "post"):
-            con.execute("UPDATE predictions SET home_score=?, away_score=?, state=? "
+        if cur and (started or cur[0] in ("in", "post")):
+            con.execute("UPDATE predictions SET home_score=COALESCE(?, home_score), "
+                        "away_score=COALESCE(?, away_score), state=COALESCE(?, state) "
                         "WHERE sport=? AND home=? AND away=? AND game_date=?",
                         (p.get("home_score"), p.get("away_score"), p.get("state"),
                          p["sport"], p["home"], p["away"], p["game_date"]))
@@ -203,9 +240,10 @@ def save_prediction(p: dict) -> None:
 
 
 def update_score(sport, home, away, game_date, home_score, away_score, state) -> None:
+    """Record a score / state from ESPN (missing values keep what's stored)."""
     with connect() as con:
-        con.execute("UPDATE predictions SET home_score=?, away_score=?, state=? "
-                    "WHERE sport=? AND home=? AND away=? AND game_date=?",
+        con.execute("UPDATE predictions SET home_score=COALESCE(?, home_score), away_score=COALESCE(?, away_score), "
+                    "state=COALESCE(?, state) WHERE sport=? AND home=? AND away=? AND game_date=?",
                     (home_score, away_score, state, sport, home, away, game_date))
 
 

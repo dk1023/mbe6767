@@ -19,8 +19,8 @@ def _side(home, away, m):
 
 
 def table() -> tuple[pd.DataFrame, dict]:
-    """(rows for display, summary stats). Only games ESPN shows as final."""
-    p = db.predictions()
+    """(rows for display, summary stats). Only games ESPN shows as final, predicted before kickoff."""
+    p = db.pre_game(db.predictions())
     p = p[(p["state"] == "post") & p["home_score"].notna()]
     rows, nfl, soc = [], [], []
     for r in p.itertuples():
@@ -204,7 +204,7 @@ def best_bets() -> pd.DataFrame:
     d["prio"] = d["source"].map({"auto": 0, "lean": 1, "leastbad": 2})
     d = d.sort_values(["prio", "id"]).drop_duplicates(["sport", "game_date", "home", "away"], keep="first")
     d["u1"] = np.where(d["status"] == "won", d["odds"] - 1, np.where(d["status"] == "lost", -1.0, 0.0))
-    p = db.predictions()
+    p = db.pre_game(db.predictions())  # a prediction made after kickoff isn't a prediction
     cols = ["model_margin", "market_margin", "model_total", "market_total", "p_home", "p_draw", "p_away", "m_home",
             "m_draw", "m_away", "xg_home", "xg_away", "home_score", "away_score", "total_adj"]
     if len(p):
@@ -226,6 +226,79 @@ def best_bets() -> pd.DataFrame:
         mhits.append(prediction_hit(row_prediction(r, blend=False), hs, as_) if graded else None)
     d["pred"], d["pred_hit"], d["pred_model_hit"] = preds, hits, mhits
     return d
+
+
+# ------------------------------------------------------------------ betting the prediction itself
+PRED_MARKETS = {"nfl": (("ML", "Winner (moneyline)"), ("SPREAD", "Spread side"), ("TOTAL", "Total side")),
+                "soccer": (("1X2", "Result"), ("OU25", "Over/under 2.5 goals"))}
+# the same bets over past seasons, at the closing price (walk-forward backtests, Nov 2026)
+PRED_BACKTEST = {"ML": "2018-26: right 66.4% of 2,390, -3.6% at the closing moneyline",
+                 "SPREAD": "2018-26: 50.0% of 2,341 at -110, -4.5%",
+                 "TOTAL": "2018-26: 51.2% of 2,377 at -110, -2.3%",
+                 "1X2": "2024-26: right 54.3% of 2,609, +1.4% at Pinnacle's close (DraftKings pays less)",
+                 "OU25": ""}
+
+
+def _pred_bet_text(r) -> str:
+    """Short form of a prediction bet for the Results table: 'LV +6.5 (-113)', 'U 37.5 (-118)', 'CLE ML (-265)'."""
+    from .odds import to_american
+    p = to_american(r.odds) if pd.notna(r.odds) and r.odds > 1 else "-"
+    if r.market == "ML":
+        return f"{r.selection} ML ({p})"
+    if r.market == "SPREAD":
+        return f"{r.selection} {float(r.line):+g} ({p})"
+    if r.market in ("TOTAL", "OU25"):
+        return f"{'O' if str(r.selection) == 'OVER' else 'U'} {float(r.line):g} ({p})"
+    who = {"H": r.home, "D": "Draw", "A": r.away}.get(str(r.selection), str(r.selection))
+    return f"{who} ({p})"
+
+
+def final_scores() -> dict:
+    """(sport, game_date, home, away) -> (home score, away score) for finished games: the stored result, else the
+    score the game's tracked bet was graded on."""
+    out = {}
+    p = db.predictions()
+    p = p[(p["state"] == "post") & p["home_score"].notna() & p["away_score"].notna()]
+    for r in p.itertuples():
+        out[(r.sport, r.game_date, r.home, r.away)] = (int(r.home_score), int(r.away_score))
+    k = db.picks()
+    if len(k):
+        for r in k[k["status"].isin(["won", "lost", "push"])].itertuples():
+            key = (r.sport, r.game_date, r.home, r.away)
+            if key not in out and isinstance(r.score, str):
+                hs, as_ = _parse_score(r.sport, r.score)
+                if hs is not None:
+                    out[key] = (hs, as_)
+    return out
+
+
+def prediction_bets() -> pd.DataFrame:
+    """Betting the prediction itself, on every finished game in the price log: in each market, the side the
+    prediction (model + market blend) rates better than even, at DraftKings' last price before kickoff. NFL: the
+    winner on the moneyline, the spread side, the total side; soccer: the result, over/under 2.5 goals. Built
+    only from chances and prices logged before kickoff. u1 = profit on 1 unit; kclv = vs Kalshi's closing price."""
+    from . import picks as PK
+    with db.connect() as con:
+        o = pd.read_sql_query("SELECT snap_at, sport, comp, game_date, home, away, market, selection, line, odds, "
+                              "p_fair, kclv FROM odds WHERE book='draftkings' AND hrs > 0 AND p_fair IS NOT NULL", con)
+    if o.empty:
+        return o
+    g = ["sport", "game_date", "home", "away", "market"]
+    o = o[o["snap_at"] == o.groupby(g)["snap_at"].transform("max")]  # each market's last price before kickoff
+    o = o.sort_values("p_fair").groupby(g).tail(1)                   # the side the prediction favours
+    sc = final_scores()
+    rows = []
+    for r in o.itertuples():
+        s = sc.get((r.sport, r.game_date, r.home, r.away))
+        if s is None:
+            continue
+        side = ("H" if r.selection == r.home else "A") if r.market in ("ML", "SPREAD") else str(r.selection)
+        st = PK.grade_simple(r.market, side, r.line, *s)
+        rows.append({"sport": r.sport, "comp": r.comp, "game_date": r.game_date, "home": r.home, "away": r.away,
+                     "market": r.market, "selection": r.selection, "line": r.line, "odds": float(r.odds),
+                     "p_fair": float(r.p_fair), "status": st, "kclv": r.kclv,
+                     "u1": float(r.odds) - 1 if st == "won" else -1.0 if st == "lost" else 0.0})
+    return pd.DataFrame(rows)
 
 
 def _parse_score(sport, s):
@@ -309,7 +382,8 @@ def view(unit: float = 10.0, limit: int = 200):
                           "aren't expected to profit. Profit assumes exactly 1 unit on every bet. The prediction column "
                           "is OddSea's call on who wins (soccer: home win / draw / away win): the model blended with "
                           "the market it saw before the game, about 90% market, which matched the books' closing line "
-                          "on 5,000 past games. 'Model alone' is the model's own call.", class_="note"),
+                          "on 5,000 past games. 'Model alone' is the model's own call. Only predictions made before "
+                          "kickoff count.", class_="note"),
                  class_="rhead"),
         tags.div(kpi("Recommended bets", _rec_txt(rec) if rec["n"] else "-",
                      (f"{money(rec)} at 1u each" + (f" · {rec['open']} open" if rec["open"] else "")) if rec["n"]
@@ -326,6 +400,38 @@ def view(unit: float = 10.0, limit: int = 200):
                    for r in [bet_record(d[d["sport"] == sp])] if r["n"]],
                  class_="rkpis"))
     sections = [top]
+    pb = prediction_bets()
+    pbets = {}  # game -> [(short text, status)] for the per-game line
+    if len(pb):
+        cards = []
+        for sp, label in SPORTS:
+            for mk, mlabel in PRED_MARKETS[sp]:
+                x = pb[(pb["sport"] == sp) & (pb["market"] == mk)]
+                if x.empty:
+                    continue
+                w, l, pu = (int((x["status"] == s).sum()) for s in ("won", "lost", "push"))
+                u = float(x["u1"].sum())
+                kc = x["kclv"].dropna()
+                sub = f"{u:+.2f}u (${u * unit:+,.2f}) · ROI {u / len(x):+.1%}" + (
+                    f" · vs Kalshi's close {kc.mean():+.1%}" if len(kc) else "")
+                past = PRED_BACKTEST.get(mk)
+                cards.append(tags.div(tags.div(f"{label}: {mlabel}", class_="k"),
+                                      tags.div(f"{w}-{l}" + (f"-{pu}" if pu else ""), class_="v"),
+                                      tags.div(sub, class_="s"),
+                                      tags.div(f"Past seasons {past}", class_="s") if past else None,
+                                      class_=f"rkpi {'pos' if u >= 0 else 'neg'}"))
+        order = {"ML": 0, "1X2": 0, "SPREAD": 1, "TOTAL": 2, "OU25": 2}
+        for r in pb.assign(_o=pb["market"].map(order)).sort_values("_o").itertuples():
+            pbets.setdefault((r.sport, r.game_date, r.home, r.away), []).append((_pred_bet_text(r), r.status))
+        sections.append(tags.div(
+            tags.div(tags.h4("If you bet the prediction"),
+                     tags.div("The bet the prediction points to in each market (the side it gives better than even: "
+                              "the winner, the spread side, the total side), at DraftKings' last price before kickoff, "
+                              "1 unit each. Picking the likelier side isn't the same as beating the price: a side the "
+                              "prediction gives 52% at -113 (needs 53.1%) still loses money over time, even when it "
+                              "wins. 'Past seasons' is the long-run test; the live record here is only weeks old.",
+                              class_="note"), class_="rhead"),
+            tags.div(*cards, class_="rkpis"), class_="rsec"))
     for sp, label in SPORTS:
         x = d[d["sport"] == sp]
         if x.empty:
@@ -348,9 +454,13 @@ def view(unit: float = 10.0, limit: int = 200):
             ms, bs = _said(t)
             pr = t.pred
             mark = "" if t.pred_hit is None else (" ✓" if t.pred_hit else " ✗")
+            pb_ = pbets.get((t.sport, t.game_date, t.home, t.away)) or []
             pcell = tags.td(tags.span((pr["text"] if pr else ms) + mark,
                                       class_="pok" if t.pred_hit else "pbad" if t.pred_hit is False else ""),
-                            tags.small((f"{pr['prob']:.0%} · " if pr and pr.get("prob") is not None else "") + f"books {bs}"))
+                            tags.small((f"{pr['prob']:.0%} · " if pr and pr.get("prob") is not None else "") + f"books {bs}"),
+                            tags.small("Its bets: " + " · ".join(
+                                f"{txt} {'✓' if st == 'won' else '✗' if st == 'lost' else '(push)'}" for txt, st in pb_))
+                            if pb_ else None)
             match = f"{t.away} @ {t.home}" if sp == "nfl" else f"{t.home} v {t.away}"
             rows.append(tags.tr(
                 tags.td(pd.Timestamp(t.game_date).strftime("%a %d %b")),

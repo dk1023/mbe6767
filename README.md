@@ -170,14 +170,24 @@ The **Results** tab (in the app and on the phone page) shows one bet per finishe
   likely to happen (its own numbers, e.g. a favourite to win, or the underdog plus points when the
   model expects a close game)
 - a **prediction** column: the model's call with ✓ / ✗, and a "predictions right" record
+- **If you bet the prediction**: the bet the prediction points to in each market (the side it rates
+  better than even: NFL winner on the moneyline, spread side, total side; soccer result and over/under
+  2.5), at DraftKings' last price before kickoff, 1 unit each, with its profit and its CLV vs Kalshi's
+  close. Each game's row lists them too ("Its bets: CLE ML (-265) ✗ · LV +6.5 (-113) ✓ · U 37.5 (-118) ✓").
+  This is here because a called result isn't a bet: over past seasons these lost money (NFL spread side
+  50.0% of 2,341 at -110; winner -3.6% at the closing moneyline), because the side the prediction prefers is
+  usually only 50-55% likely and the price charges for that. Built from the price log, so only chances and
+  prices from before kickoff are used.
 - the record at the top (all sports, then NFL and soccer), and what you'd be up or down with exactly
   1 unit on every bet
 - a section per sport with its own record, split by recommended / lean / least-bad, and every game
   in green (hit) or red (miss) with the 1-unit profit, a running total, and what the model and the
   books expected
 
-Predictions are frozen at kickoff. A game that had already started when the model ran never counts,
-so the record can't be flattered.
+Predictions are frozen at kickoff (by the kickoff time, not just ESPN's state). A game that had already
+started when the model ran never counts, so the record can't be flattered. (Until Nov 30 2026 the first run
+after kickoff could overwrite a prediction with in-game prices, and finished games could be re-predicted days
+later; 62 of the first 118 stored predictions were made after kickoff and are left out of every record.)
 
 ### Model history (every past game: predicted vs what happened)
 
