@@ -14,5 +14,8 @@
     "UCL",
     "UEL"
   ],
-  "soccer_days": 3
+  "soccer_days": 3,
+  "pick_rules": {
+    "weather_edges": true
+  }
 }
