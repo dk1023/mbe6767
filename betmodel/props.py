@@ -729,6 +729,44 @@ def evaluate(offers: list[dict], ladders: dict, cfg: dict, inj: dict) -> list[di
     return out
 
 
+# The player simulation (playersim.py) as a veto: tested on 43,908 settled Kalshi props this season (each player's
+# earlier games + the game's closing line), blending it in didn't improve on Kalshi's price at all (log-loss 0.45763
+# -> 0.45760 on weeks 9-13), but when it gave a side 5 to 15 points less than Kalshi, that side came in about 2 points
+# below Kalshi's price (weeks 1-8: -2.2, weeks 9+: -2.6; bigger disagreements showed nothing: missing news). So it can
+# veto a prop in that band, never create one.
+VETO = (-0.15, -0.05)
+
+
+def add_sim(ev: list[dict], games: dict) -> str:
+    """The simulation's chance for each offer in the price window (x['p_sim'], his typical game x['sim_mean']),
+    using the game's blended margin and total for his team's expected points. Returns a note ('' if fine)."""
+    from . import playersim as PS
+    try:
+        pj = PS.Projector()
+    except Exception as e:
+        return f"Player props: the simulation didn't run ({type(e).__name__}: {e})"
+    groups = {}
+    for x in ev:
+        if x["stat"] in PS.COLS or x["stat"] in ("rr_yds", "td"):
+            groups.setdefault((x["home"], x["away"], x["pn"], x["team"], x["stat"]), []).append(x)
+    for (h, a, pn, team, stat), xs in groups.items():
+        d = games.get((h, a))
+        if d is None or d.get("mu_fair") is None or d.get("tau_fair") is None or team not in (h, a):
+            continue
+        pts = PS.team_points(float(d["mu_fair"]), float(d["tau_fair"]), team == h)
+        import zlib
+        got = pj.chances(pn, team, stat, sorted({x["k"] for x in xs}), pts, seed=zlib.crc32(f"{h}|{a}|{pn}|{stat}".encode()))
+        if got is None:
+            continue
+        ch, mean, _ = got
+        for x in xs:
+            p = ch.get(x["k"])
+            if p is not None:
+                x["p_sim"] = p if x["side"] == "OVER" else 1 - p
+                x["sim_mean"] = mean
+    return ""
+
+
 def describe(p: dict) -> str:
     """'Bryce Young over 233.5 passing yards', 'Jalen Coker 40+ receiving yards', 'Bucky Irving anytime TD'."""
     player, stat, side, kind = split_selection(p.get("selection")) if "player" not in p else (
@@ -771,8 +809,12 @@ def why(p: dict) -> str:
         src = p.get("src") or ""
         seen = (f" DraftKings' price was {src}: check it's still {O.to_american(p['odds'])} or better."
                 if src and src != "DraftKings" else "")
+        sim = (f" The simulation gives it {p['p_sim']:.0%}" + (f" (his typical game here: {p['sim_mean']:.0f} {stat})"
+                                                               if p.get("sim_mean") is not None and p.get("stat") != "td"
+                                                               else "") + "."
+               if p.get("p_sim") is not None else "")
         return (f"Kalshi prices this at {raw if raw is not None else kp:.1%}{read}{bias}{worse}. DraftKings' "
-                f"{O.to_american(p['odds'])} needs {need:.1%}: edge {p['edge']:+.1%}.{med_txt}{seen}")
+                f"{O.to_american(p['odds'])} needs {need:.1%}: edge {p['edge']:+.1%}.{med_txt}{sim}{seen}")
     except Exception:
         return ""
 
@@ -815,7 +857,14 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
     for d in details:
         if d.get("sport") == "nfl":
             byg[(d["home"], d["away"])] = d
-    r, unit = rules(cfg), cfg.get("unit", 10)
+    r = rules(cfg)
+    sim_note = add_sim([x for x in ev if r["min_odds"] - 1e-9 <= x["odds"] <= r["max_odds"] + 1e-9], byg)
+    for x in ev:  # the simulation's veto (VETO): a side it gives 5-15 points less than Kalshi
+        gap = (x["p_sim"] - x["p_mkt"]) if x.get("p_sim") is not None else None
+        if not x["block"] and gap is not None and VETO[0] < gap <= VETO[1]:
+            x["block"] = (f"the simulation gives it {x['p_sim']:.0%}, {-100 * gap:.0f} points under Kalshi: sides it "
+                          "doubts by that much came in about 2 points below Kalshi's price this season")
+    unit = cfg.get("unit", 10)
     have = _logged_props()
     cands, rows = [], []
     now = pd.Timestamp.now(tz="UTC").tz_localize(None)
@@ -852,13 +901,15 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
                           "stake": round(units * unit, 2), "units": units, "source": "auto",
                           "kref": json.dumps(x["kref"]), "player": x["player"], "stat": x["stat"], "side": x["side"],
                           "kind": x["kind"], "p_raw": x["p_raw"], "p_mkt": x["p_mkt"], "p_lo": x["p_lo"],
-                          "edge_lo": x["edge_lo"], "kmedian": x["kmedian"], "team": x["team"], "src": src})
+                          "edge_lo": x["edge_lo"], "kmedian": x["kmedian"], "team": x["team"], "src": src,
+                          "p_sim": x.get("p_sim"), "sim_mean": x.get("sim_mean")})
             x["rec"] = True
         # the game page: prices that could be bets (inside the price window), recommended first, then best edge
         page = [x for x in shown if r["min_odds"] - 1e-9 <= x["odds"] <= r["max_odds"] + 1e-9]
         page.sort(key=lambda x: (not x.get("rec"), -x["edge_mkt"]))
         d["props"] = [{**{k: x.get(k) for k in ("player", "team", "stat", "kind", "side", "k", "line", "odds", "p_raw",
-                                                "p_mkt", "p_lo", "edge_mkt", "edge_lo", "block", "rec", "kmedian")},
+                                                "p_mkt", "p_lo", "edge_mkt", "edge_lo", "block", "rec", "kmedian",
+                                                "p_sim", "sim_mean")},
                        "kref": x["kref"]} for x in page[:40]]
         d["props_n"] = len(mine)
         for x in mine:
@@ -876,7 +927,7 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
     priced = sum(1 for x in ev)
     from_pc = f" ({src})" if src and src != "DraftKings" else ""
     notes = [f"Player props: {len(offers):,} DraftKings prices{from_pc}, {priced:,} priced by Kalshi, "
-             f"{len(cands)} clear the bar"]
+             f"{len(cands)} clear the bar"] + ([sim_note] if sim_note else [])
     if e1 or e2:
         notes.append("Player props: some lists didn't load (" + "; ".join((e1 + e2)[:3]) + ")")
     return cands, notes

@@ -878,7 +878,8 @@ def props_section(d):
         rows.append(ui.tags.tr(
             ui.tags.td(ui.tags.b(PR.describe(x)), ui.tags.small(x.get("team") or ""), tag),
             ui.tags.td(amer(x["odds"]), ui.tags.small(f"needs {1 / x['odds']:.1%}")),
-            ui.tags.td(k_txt, ui.tags.small(f"fair {amer(1 / adj)}" if adj > 0 else "")),
+            ui.tags.td(k_txt, ui.tags.small((f"fair {amer(1 / adj)}" if adj > 0 else "")
+                                            + (f" · sim {x['p_sim']:.0%}" if x.get("p_sim") is not None else ""))),
             ui.tags.td(ev_span(x["edge_mkt"]))))
     return ui.div(ui.h6("Player props: DraftKings vs Kalshi"), ui.tags.table(
         ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Kalshi", "Edge")])),
