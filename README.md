@@ -259,7 +259,7 @@ API's error message and carries on without it.
 | NFL official injury reports + snap counts | nflverse | 3 h |
 | **DraftKings prices** (NFL moneyline / spread / total; soccer result and main goal total) | ESPN public scoreboards (DraftKings is ESPN's odds provider) | 3 min |
 | **Sharp prices** (in place of Pinnacle): game winner, spread and total markets, used only when the bid/ask gap is 4 cents or less | Kalshi public market data (official API, no key); in spot checks within ~1–2 points of Pinnacle's no-vig prices | 3 min |
-| **DraftKings NFL player props** (over/unders and X+ milestones: passing, rushing, receiving, receptions, attempts, completions, interceptions, touchdowns) | DraftKings' public sportsbook feed (the JSON its own website reads; no account) | each run |
+| **DraftKings NFL player props** (over/unders and X+ milestones: passing, rushing, receiving, receptions, attempts, completions, interceptions, touchdowns) | DraftKings' public sportsbook feed (the JSON its own website reads; no account). It refuses GitHub's servers, so the PC sends these every 20 minutes | each run (GitHub: from the PC, 30 min at most) |
 | **Kalshi NFL player props** (the same players' X+ ladders) | Kalshi public market data | each run |
 | Player box scores (grading props) | ESPN public game summaries | after the game |
 | DraftKings / FanDuel / Pinnacle with update times (optional, off by default) | The Odds API (key, credits) | 1 h |
@@ -389,6 +389,13 @@ game is final (a player who didn't play is void) and checked against Kalshi's la
 (CLV). They count in the Pick tracker's record, with their own "Player props" tile. Every prop price
 within 5% of Kalshi's is logged with its edge, so which prop edges beat Kalshi's close can be checked later.
 Turn props off with `"props": false` in config.json.
+
+**DraftKings and GitHub.** DraftKings' prop feed answers your PC but turns GitHub's servers away (403). So
+your PC sends DraftKings' prop prices to GitHub every 20 minutes while you're signed in (the *props sender*,
+a Windows scheduled task named "OddSea props"; double-click `props-sender.bat` to see it or turn it on or
+off), and the runs on GitHub use them while they're 30 minutes old or less. Those bet cards say how old
+DraftKings' price was, so check it's still the same or better before betting. With the PC off, the runs on
+GitHub price no props, and their notes say so.
 
 **Price log.** Every run saves every book's pre-game price with the edge the model saw (about 300 prices
 a run). **Kalshi closing prices:** on the first run or free score update after kickoff, each logged
