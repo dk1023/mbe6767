@@ -1,8 +1,11 @@
 # OddSea on GitHub: runs the model here, so it works with the PC off.
 #   every 2 hours       full model run (fresh DraftKings + Kalshi prices, new picks)
-#   every 30 minutes    scores, grading and results (skipped while no game is live or waiting for a result);
-#                       a full model run instead when a game kicks off within 3 hours (lineups, inactives, prices)
-#   any time            the Run button on the phone page or in the PC app, or Actions > OddSea > Run workflow
+#   every 15 minutes    scores, grading and results (skipped while no game is live or waiting for a result);
+#                       a full model run instead when a game kicks off within 6 hours (lineups, inactives, the
+#                       weather window, prices), at most one every 25 minutes (cloud.plan decides)
+#   any time            the Run button on the phone page or in the PC app, or Actions > OddSea > Run workflow;
+#                       the phone page also starts one itself when opened with old prices before a game
+# GitHub starts only some scheduled triggers (about 1 in 5 in Nov 2026), hence the many slots.
 # The data travels between runs as a file on the "oddsea-data" release; each run publishes the page to GitHub Pages.
 name: OddSea
 
@@ -16,8 +19,10 @@ on:
         default: run
   schedule:
     - cron: "7 */2 * * *"      # model run (this exact text is matched below)
-    - cron: "7 1-23/2 * * *"   # scores, between model runs
-    - cron: "37 * * * *"       # scores
+    - cron: "7 1-23/2 * * *"   # scores, between model runs (a model run before kickoffs)
+    - cron: "22 * * * *"       # scores (a model run before kickoffs)
+    - cron: "37 * * * *"       # scores (a model run before kickoffs)
+    - cron: "52 * * * *"       # scores (a model run before kickoffs)
 
 permissions:
   contents: write              # save the data file on the release (and a rare keep-alive commit)

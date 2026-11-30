@@ -470,7 +470,8 @@ def best_line(d):
     bb = best_bet(d)
     if bb is None:
         return ui.div("Best bet: no bookable prices yet", class_="bline")
-    extra = f"{bb['prob']:.0%} likely" if bb["kind"] == "neg" else f"edge {bb['edge']:+.1%}"
+    # least-bad: likely, but the price charges for it (its value is shown, so 'likely' isn't mistaken for 'good')
+    extra = f"{bb['prob']:.0%} likely · value {bb['edge']:+.1%}" if bb["kind"] == "neg" else f"edge {bb['edge']:+.1%}"
     return ui.div(ui.span(bb["label"], class_=f"kchip {bb['kind']}"),
                   ui.span(f"{bb['bet']} {bb['price']}", class_="bb"),
                   ui.span(f"{bb['book']} · {extra}", class_="bm"), result_chip(d), class_="bline")
@@ -1438,7 +1439,9 @@ def server(input, output, session):
             ui.input_switch("cloud_on", "Run on GitHub (works with the PC off)", value=on),
             ui.div("Run model and Update scores start the run on GitHub and copy the results here. " if on else
                    "Run model and Update scores run on this PC, and those results stay on this PC. ",
-                   "GitHub also runs by itself: the model every 2 hours, scores and results every 30 minutes. ",
+                   "GitHub also runs by itself (the model every 2 hours and more often before kickoffs, scores every "
+                   "15 minutes), though it skips many scheduled runs; the phone page starts one itself when its "
+                   "prices are old before a game. ",
                    ui.tags.a("Open the phone page", href=url, target="_blank") if url else None, class_="note"))
 
     @reactive.effect

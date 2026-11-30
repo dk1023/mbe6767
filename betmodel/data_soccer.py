@@ -346,19 +346,41 @@ def load_all(n_back: int = 3, max_age_h: float = 6, verbose: bool = True) -> pd.
     return df.sort_values("date").reset_index(drop=True)
 
 
+# Live spellings (ESPN, Kalshi) the rules below can't work out on their own
+LIVE_ALIASES = {"deportivo": "La Coruna", "union gilloise": "St. Gilloise", "lask linz": "LASK",
+                "plzen": "Viktoria Plzen", "sabah masazir": "Sabah", "parma calcio": "Parma",
+                "ferencvarosi": "Ferencvaros", "ferencvarosi tc": "Ferencvaros", "lillestroem": "Lillestrom",
+                "be'er sheva": "H. Beer-Sheva", "hapoel beer sheva": "H. Beer-Sheva", "hapoel be'er": "H. Beer-Sheva",
+                "hapoel be'er sheva": "H. Beer-Sheva", "bodoe/glimt": "Bodo/Glimt", "stade rennais": "Rennes",
+                "slavia prague": "Slavia Praha", "sparta prague": "Sparta Praha", "slovan bratislava": "S. Bratislava"}
+
+
 def resolve_team(name: str, teams: list[str]) -> str:
+    """A live team name (ESPN, Kalshi, FotMob...) -> the name in the results data. Aliases and exact matches
+    first; then a whole-word match when only one team fits ('Eindhoven' -> 'PSV Eindhoven', 'Hull City' ->
+    'Hull'); then a close spelling (0.8+ similarity, clearly ahead of the next). Anything looser is 'unknown':
+    a wrong team (which 'Plzen' -> 'Luzern' and 'Parma Calcio' -> 'Ajaccio' were) prices a game with another
+    club's ratings and splits it from its sharp price, which is worse than skipping it."""
     import difflib
     if name in teams:
         return name
     n = norm_name(name)
-    if n in MANUAL_ALIASES and MANUAL_ALIASES[n] in teams:
-        return MANUAL_ALIASES[n]
+    for al in (MANUAL_ALIASES, LIVE_ALIASES):
+        if n in al and al[n] in teams:
+            return al[n]
     by_norm = {norm_name(t): t for t in teams}
     if n in by_norm:
         return by_norm[n]
-    c = difflib.get_close_matches(n, list(by_norm), n=3, cutoff=0.6)
-    if not c:
-        raise SystemExit(f"Unknown team '{name}'.")
-    if len(c) > 1 and difflib.SequenceMatcher(None, n, c[0]).ratio() < 0.85:
-        print(f"  (matched '{name}' -> '{by_norm[c[0]]}'; other candidates: {[by_norm[x] for x in c[1:]]})")
-    return by_norm[c[0]]
+    toks = set(n.split())
+    whole = [t for k, t in by_norm.items() if set(k.split()) <= toks or toks <= set(k.split())]
+    if len(whole) == 1:
+        return whole[0]
+    c = difflib.get_close_matches(n, list(by_norm), n=2, cutoff=0.8)
+    if c:
+        r0 = difflib.SequenceMatcher(None, n, c[0]).ratio()
+        r1 = difflib.SequenceMatcher(None, n, c[1]).ratio() if len(c) > 1 else 0.0
+        if r0 - r1 >= 0.04:
+            if r0 < 0.9:
+                print(f"  (matched '{name}' -> '{by_norm[c[0]]}', similarity {r0:.2f})")
+            return by_norm[c[0]]
+    raise SystemExit(f"Unknown team '{name}'.")

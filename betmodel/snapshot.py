@@ -226,7 +226,8 @@ CLOUD_JS = r"""
     if (!C.build || location.protocol === 'file:') return;
     fetch('status.json?t=' + Date.now(), {cache: 'no-store'}).then(function (r) { return r.ok ? r.json() : null; })
       .then(function (s) {
-        if (!s || !s.build || s.build === C.build || cur) return;
+        if (!s || !s.build || cur) return;
+        if (s.build === C.build) return autoRun(s);   // this is the newest page: are its prices fresh enough?
         if (auto && get('oddsea-tried', sessionStorage) !== s.build) return reload(s.build);  // never loops
         var n = $('osnew'); if (n) n.hidden = false;
       }).catch(function () {});
@@ -286,7 +287,7 @@ CLOUD_JS = r"""
       esc(C.repo) + '. Tap Run to save a different key.';
     return esc(e.message);
   }
-  function start(kind, again) {
+  function start(kind, again, note) {
     if (!key()) return sheet();
     if (cur && !again) { var c = $('oscard'); if (c) c.hidden = false; return; }
     closeSheet();
@@ -294,7 +295,7 @@ CLOUD_JS = r"""
     cur = {kind: kind, t0: again && cur ? cur.t0 : Date.now(), id: null, before: 0, again: !!again};
     keep(); busy(true); tick();
     if (!timer) timer = setInterval(tick, 1000);
-    card(LABEL[kind] + ' on GitHub', again ? 'A scheduled update went first; starting again…' : 'Starting…', 0.02);
+    card(LABEL[kind] + ' on GitHub', again ? 'A scheduled update went first; starting again…' : (note || 'Starting…'), 0.02);
     gh('GET', '/actions/workflows/' + C.wf + '/runs?per_page=5').then(function (j) {
       ((j && j.workflow_runs) || []).forEach(function (r) { if (r.id > before) before = r.id; });
       return gh('POST', '/actions/workflows/' + C.wf + '/dispatches', {ref: C.branch || 'main', inputs: {kind: kind}});
@@ -367,10 +368,15 @@ CLOUD_JS = r"""
     s.innerHTML = k ? (
       '<h4>Run OddSea on GitHub</h4>' +
       '<p class="note">A key is saved on this phone. <b>Run</b> starts a full model run (fresh DraftKings and Kalshi ' +
-      'prices, about a minute) and this page reloads when it’s done. It also runs by itself every 2 hours, and ' +
-      'scores and results update every 30 minutes.</p>' +
+      'prices, about a minute) and this page reloads when it’s done. GitHub is also scheduled to run it every 2 ' +
+      'hours and more often before kickoffs, but it skips many of those runs.</p>' +
+      '<p class="note"><b>Automatic runs: ' + (autoOn() ? 'on' : 'off') + '.</b> When on, opening this page within ' +
+      (C.auto_h || 6) + ' hours of a kickoff with prices over ' + (C.auto_min || 60) + ' minutes old starts a run by ' +
+      'itself, so what you see before betting is fresh.</p>' +
       '<div class="osbtns"><button class="btn btn-primary" data-k="run">Run the model now</button>' +
       '<button class="btn btn-default" data-k="scores">Update scores now</button></div>' +
+      '<div class="osbtns"><button class="btn btn-default" data-x="auto">' +
+      (autoOn() ? 'Turn automatic runs off' : 'Turn automatic runs on') + '</button></div>' +
       '<div class="osbtns"><button class="btn btn-default" data-x="forget">Remove the key from this phone</button>' +
       '<button class="btn btn-default" data-x="close">Close</button></div>'
     ) : (
@@ -395,6 +401,7 @@ CLOUD_JS = r"""
       var x = t.dataset.x;
       if (x === 'close') return closeSheet();
       if (x === 'forget') { put(KEY, null); return closeSheet(); }
+      if (x === 'auto') { put(AUTO, autoOn() ? 'off' : null); return sheet(); }
       if (x === 'save') {
         var v = ($('oskey').value || '').trim(), er = $('oserr');
         if (!/^(github_pat_|ghp_)[A-Za-z0-9_]{20,}$/.test(v)) {
@@ -410,6 +417,24 @@ CLOUD_JS = r"""
     document.body.appendChild(bg); document.body.appendChild(s);
     var i = $('oskey'); if (i) setTimeout(function () { i.focus(); }, 300);
   }
+  // ---- fresh prices before you bet. GitHub skips many scheduled runs, so a page opened (or kept open) within
+  // C.auto_h hours of a kickoff, with prices over C.auto_min minutes old, starts a run itself with the saved key,
+  // at most one every 20 minutes from this phone. Run options switches it off.
+  var AUTO = 'oddsea-auto', AUTO_AT = 'oddsea-auto-at';
+  function autoOn() { return get(AUTO) !== 'off'; }
+  function autoRun(s) {
+    if (!C.repo || cur || !key() || !autoOn() || document.visibilityState !== 'visible') return;
+    var now = Date.now(), ran = new Date((s && s.ran_utc) || C.ran || 0).getTime();
+    if (!ran || now - ran < (C.auto_min || 60) * 60000) return;
+    var soon = (window.BM || []).some(function (g) {
+      var k = g.ko ? new Date(g.ko).getTime() : 0;
+      return g.st === 'pre' && k > now && k - now < (C.auto_h || 6) * 3600000;
+    });
+    if (!soon || now - parseInt(get(AUTO_AT) || '0', 10) < 20 * 60000) return;
+    put(AUTO_AT, String(now));
+    start('run', false, 'These prices are ' + Math.round((now - ran) / 60000) + ' minutes old and a game starts soon: ' +
+          'getting fresh ones (about a minute)…');
+  }
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeSheet(); });
   window.OSRun.tap = function () { if (!key()) return sheet(); start('run'); };
   window.OSRun.sheet = sheet;
@@ -422,6 +447,8 @@ CLOUD_JS = r"""
   } catch (e) {}
 })();
 """
+AUTO_MIN = 60   # the phone page starts a run by itself when its prices are older than this (minutes)...
+AUTO_H = 6      # ...and a game kicks off within this many hours (at most one every 20 minutes per phone)
 PLAY_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12.5-7.5a1 1 0 0 0 0-1.72L8.5 3.64A1 1 0 0 0 7 4.5z"/></svg>'
 
 
@@ -458,12 +485,21 @@ def _build_id() -> str:
     return f"{b}-{os.environ['GITHUB_RUN_ID']}" if os.environ.get("GITHUB_RUN_ID") else b
 
 
+def _utc_iso(t) -> str:
+    """A run time (this machine's clock) as UTC ISO text, e.g. 2026-11-30T16:03:45Z."""
+    import datetime as _dt
+    t = pd.Timestamp(t)
+    t = t.tz_localize(_dt.datetime.now().astimezone().tzinfo) if t.tzinfo is None else t
+    return t.tz_convert("UTC").strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def status_data(res: engine.RunResult, build: str) -> dict:
-    """status.json beside the page: lets an open page notice a newer one, and tells the scheduled score updates
-    whether any game is live or waiting for a result."""
+    """status.json beside the page: lets an open page notice a newer one (and how old its prices are), and tells
+    the scheduled updates whether any game is live, waiting for a result or about to start."""
     import datetime as _dt
     return {"build": build, "built": _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "ran_at": str(res.ran_at), "scores_at": str(getattr(res, "scores_at", None) or ""),
+            "ran_at": str(res.ran_at), "ran_utc": _utc_iso(res.ran_at),
+            "scores_at": str(getattr(res, "scores_at", None) or ""),
             "games": [{"ko": g["ko"], "st": g["st"], "match": g["match"]} for g in live_data(res)]}
 
 
@@ -555,9 +591,11 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
                           onclick="OSRun.tap()", title="Run the model on GitHub now (about a minute)") if rp else None
     if rp:
         stale = tags.div(tags.div(
-            "Prices and injuries are as of the model run, which happens by itself every 2 hours, and every 30 minutes "
-            "in the 3 hours before a kickoff (lineups and inactives). Scores update live from ESPN while this page is "
-            "open; results and the tracker update every 30 minutes. Tap Run for fresh prices now. ",
+            f"Prices and injuries are as of the model run ({ran}). GitHub is scheduled to run it every 2 hours and "
+            "every 15-25 minutes in the 6 hours before a kickoff, but it skips many scheduled runs. So with the key "
+            "saved on this phone, opening this page within 6 hours of a kickoff when the prices are over an hour old "
+            "starts a fresh run by itself (about a minute). Scores update live from ESPN while the page is open. "
+            "Tap Run for fresh prices any time. ",
             tags.button("Run options", type="button", class_="oslink", onclick="OSRun.sheet()")),
             class_="stale")
     else:
@@ -565,7 +603,8 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
                          "from ESPN whenever you open or come back to this page. On the PC: Run model for fresh prices.",
                          class_="stale")
     os_cfg = {"repo": rp, "wf": cloud.WORKFLOW, "branch": os.environ.get("GITHUB_REF_NAME") or "main",
-              "build": build, "steps": cloud.STEP_TEXT, "weights": cloud.STEP_WEIGHT}
+              "build": build, "steps": cloud.STEP_TEXT, "weights": cloud.STEP_WEIGHT,
+              "ran": _utc_iso(res.ran_at), "auto_min": AUTO_MIN, "auto_h": AUTO_H}
     run_ui = [tags.div(tags.div(tags.b("Running the model on GitHub", id="ostitle"), tags.span(id="ostime", class_="ostime"),
                                 tags.button("×", type="button", class_="osx", onclick="OSRun.hide()",
                                             **{"aria-label": "Hide"}), class_="osrow"),

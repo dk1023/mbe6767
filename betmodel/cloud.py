@@ -2,8 +2,11 @@
 phone page.
 
   every 2 hours        full model run (fresh DraftKings + Kalshi prices, new picks)
-  every 30 minutes     scores, grading and results (skipped while no game is live or waiting for a result)
-  any time             the Run button on the phone page or in the PC app
+  every 15 minutes     scores, grading and results (skipped while no game is live or waiting for a result); a full
+                       model run instead in the 6 hours before a kickoff, at most one every 25 minutes (plan())
+  any time             the Run button on the phone page or in the PC app; the phone page also starts one itself
+                       when it's opened with prices over an hour old within 6 hours of a kickoff
+(GitHub starts only some scheduled triggers, about 1 in 5 in Nov 2026, so there are many slots.)
 
 Between runs the database travels as a file attached to the repo's "oddsea-data" release (GitHub keeps it, and it
 is not part of the code history); every run publishes the phone page to GitHub Pages.
@@ -486,18 +489,22 @@ def _site_status(rp: str | None) -> dict | None:
         return None
 
 
-PREGAME_H = 3  # scheduled updates this close to a kickoff are full model runs
+PREGAME_H = 6      # scheduled updates this close to a kickoff are full model runs (lineups, inactives, weather)
+MIN_RUN_GAP = 25   # minutes: a scheduled model run this soon after the last one isn't needed
+MIN_SCORES_GAP = 10
 
 
 def plan(kind: str, event: str = "") -> dict:
-    """What this workflow run should do. Runs you start always go. A scheduled score update becomes a full model
-    run when a game kicks off within PREGAME_H hours (confirmed lineups, NFL inactives and late price moves come
-    out then), and is skipped while no game is live or waiting for a result (the page fetches live scores itself)."""
+    """What this workflow run should do. Runs you start always go. GitHub starts only a fraction of the scheduled
+    triggers (about 1 in 5 in Nov 2026), so there are several an hour and each decides for itself: a full model
+    run when a game kicks off within PREGAME_H hours (confirmed lineups, NFL inactives, the weather window, late
+    price moves) or on the 2-hourly slot, unless the model ran under MIN_RUN_GAP minutes ago; a score update while
+    a game is live or waiting for a result; otherwise nothing (the page fetches live scores itself)."""
     now = datetime.now(timezone.utc)
     kind = kind if kind in KINDS else "run"
     out = {"kind": kind, "go": "true", "day": now.strftime("%Y-%m-%d"), "why": "started by hand" if event != "schedule"
            else "scheduled"}
-    if event == "schedule" and kind == "scores":
+    if event == "schedule" and kind in ("run", "scores"):
         st = _site_status(repo())
         if st is None:
             out["why"] = "no published page to check"
@@ -512,11 +519,23 @@ def plan(kind: str, event: str = "") -> dict:
                 if g.get("st") != "in" and now < ko <= now + timedelta(hours=PREGAME_H):
                     soon += 1
             last = _parse_utc(st.get("built"))
-            if soon:
-                out.update(kind="run", why=f"{soon} game(s) kick off within {PREGAME_H} hours: full run for confirmed "
-                                           "lineups, inactives and fresh prices")
+            ran = _parse_utc(st.get("ran_utc")) or last
+            ran_min = None if ran is None else int((now - ran).total_seconds() // 60)
+            if kind == "run" or soon:
+                if ran_min is not None and ran_min < MIN_RUN_GAP:
+                    if due and (last is None or now - last >= timedelta(minutes=MIN_SCORES_GAP)):
+                        out.update(kind="scores", why=f"the model ran {ran_min} min ago; scores only")
+                    else:
+                        out.update(go="false", why=f"the model ran {ran_min} min ago")
+                else:
+                    out.update(kind="run", why=(f"{soon} game(s) kick off within {PREGAME_H} hours: full run for "
+                                                "confirmed lineups, inactives, the weather and fresh prices")
+                               if soon else "the 2-hourly model run")
             elif due:
-                out["why"] = f"{due} game(s) live or waiting for a result"
+                if last is not None and now - last < timedelta(minutes=MIN_SCORES_GAP):
+                    out.update(go="false", why="scores were updated a few minutes ago")
+                else:
+                    out["why"] = f"{due} game(s) live or waiting for a result"
             elif last is None or now - last > timedelta(hours=8):
                 out["why"] = "the last update was over 8 hours ago"
             else:

@@ -106,8 +106,9 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
     intro = tags.div(
         "Only bets that cleared your edge are tracked here: a DraftKings price that beats Kalshi's sharp no-vig price "
         f"by at least {edge_txt}, with the model agreeing, no longshots and a tight Kalshi market. Every run checks "
-        "every price (every 2 hours, and every 30 minutes before kickoffs), so new ones appear here and under Bets to "
-        "take as soon as they're found. Expect only a few a week: DraftKings' margin is built into its prices.",
+        "every price (every 2 hours, more often in the 6 hours before kickoffs, and whenever the phone page refreshes "
+        "itself), so new ones appear here and under Bets to take as soon as they're found. Expect only a few a week: "
+        "DraftKings' margin is built into its prices.",
         class_="note")
 
     gi = _game_index(games)

@@ -90,9 +90,14 @@ never your keys or settings. Without the GitHub runs below, the page is frozen a
 Because the odds are free (no keys), the whole model can run on GitHub's computers, free for a public
 repo. Once it's set up:
 
-- **The model runs by itself every 2 hours** (fresh DraftKings and Kalshi prices, new picks), and **every 30
-  minutes in the 3 hours before any kickoff**, when confirmed soccer lineups, NFL inactives and late price moves
-  come out. **Scores, grading and results update every 30 minutes** while games are on. The PC can be off.
+- **The model is scheduled to run every 2 hours** (fresh DraftKings and Kalshi prices, new picks), and **every
+  15-25 minutes in the 6 hours before any kickoff**, when confirmed soccer lineups, NFL inactives, the weather
+  window and late price moves come out. **Scores, grading and results update every 15 minutes** while games are
+  on. The PC can be off. GitHub only starts some scheduled runs (about 1 in 5 in Nov 2026: 8-9 a day out of
+  48, with gaps up to 8 hours), so there are four slots an hour and each one decides what's needed.
+- **The phone page refreshes itself before games.** With the key saved on the phone, opening the page within
+  6 hours of a kickoff when its prices are over an hour old starts a fresh run by itself (at most one every 20
+  minutes), so what you see before betting is current. *Run options* switches this off.
 - **The phone page has a Run button.** One tap starts a full run; a card shows each step and the page
   reloads with the new results in about a minute. The first time, it asks for a GitHub key, which it keeps
   on that phone only. Make one at github.com/settings/personal-access-tokens/new: Only select repositories →
@@ -428,7 +433,17 @@ games of 2+ points since 2022), so watch the weather bets' CLV vs Kalshi in the 
 
 **How often prices clear the bar.** Of 1,028 DraftKings NFL prices logged with a Kalshi price, 3 beat Kalshi's
 no-vig price by 2% or more; of 1,219 soccer prices, none did (Nov 2026). Recommended bets are rare by nature,
-and NFL weather is the main place the model sees something the market misses.
+and NFL weather is the main place the model sees something the market misses. Edges are most likely when
+DraftKings is slow to follow news (lineups, inactives, weather), which is why runs are packed into the 6 hours
+before kickoffs and the phone page refreshes itself then.
+
+**Team names.** A live name from ESPN or Kalshi is matched to the results data by an alias, the exact name, a
+whole-word match only one team fits ("Eindhoven" → PSV Eindhoven), or a close spelling (0.8+ similarity and
+clearly ahead of the next). Anything looser is "unknown" and the game is skipped, because a wrong guess is
+worse: until Nov 30 2026 looser guesses priced Parma games with Ajaccio's ratings, matched Kalshi's "Plzen" to
+Luzern and DraftKings' "LASK Linz" to BW Linz, and each wrong match also cut the real game off from its Kalshi
+price. With the fix, 17 of the next 18 Champions League games and 13 of 18 Europa League games have both
+prices (the rest are Kalshi markets still too thin a week out).
 
 One more honest check: choosing the NFL model/market blend weights on 2019-23 and testing on 2024-26
 showed the model adds essentially nothing to the *closing* line (spread error 12.403 closing line
