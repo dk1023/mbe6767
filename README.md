@@ -425,6 +425,13 @@ side came in about 2 points below Kalshi's price, in both halves of the season (
 simulation can veto a prop in that band; it never creates one. Bigger disagreements showed nothing (it
 doesn't know about injuries or role changes), so they don't veto.
 
+Also tested on those props and not used (Nov 30 2026): **usage inputs** for the simulation (targets, carries and
+attempts with recent games counting more, catch rate and yards per target or carry pulled toward the position's,
+game script, the opponent's defence against the position) made it worse (log-loss 0.512 vs 0.503) and its veto
+signal vanished in weeks 9-13; and **other Kalshi patterns** besides the over bias (by stat, price range, star
+vs role players, night and primetime games, home teams, favourites and underdogs, game totals): every one leaned
+one way in the first half of the season and the other way in the second, so none is used.
+
 **Price log.** Every run saves every book's pre-game price with the edge the model saw (about 300 prices
 a run). **Kalshi closing prices:** on the first run or free score update after kickoff, each logged
 DraftKings price, and each of your bets (recommended, leans, least-bad), is graded against Kalshi's last

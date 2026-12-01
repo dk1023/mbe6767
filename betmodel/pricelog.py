@@ -284,6 +284,68 @@ def table(g: pd.DataFrame, by: str) -> pd.DataFrame:
     return t.reindex([o for o in order if o in t.index])
 
 
+EDGE_STEPS = (0.0, 0.01, 0.02, 0.03, 0.04, 0.05)
+ADVICE_MIN_N = 150   # graded prices at or above an edge before it can say where a market's minimum belongs
+ADVICE_CLV = 0.01    # ...and on average they must have beaten the close by at least this much
+
+
+def edge_advice(g: pd.DataFrame, cv: str = "cv", market_col: str = "market", label=None) -> list[dict]:
+    """Per market: how prices at or above each edge (seen at the time, against the sharp price) did against the
+    close, and the smallest edge whose prices beat it by ADVICE_CLV on ADVICE_MIN_N or more ('suggest', None
+    until there is that much evidence). Only advice: the minimum edge stays what you set."""
+    out = []
+    if g is None or g.empty or "edge_mkt" not in g:
+        return out
+    for mk, x in g.groupby(market_col):
+        x = x[x["edge_mkt"].notna() & x[cv].notna()]
+        steps, pick = [], None
+        for e in EDGE_STEPS:
+            y = x[x["edge_mkt"] >= e]
+            avg = float(y[cv].mean()) if len(y) else None
+            steps.append((e, len(y), avg))
+            if pick is None and len(y) >= ADVICE_MIN_N and avg is not None and avg >= ADVICE_CLV:
+                pick = e
+        out.append({"market": label or MARKETS.get(mk, mk), "key": mk, "graded": len(x), "steps": steps,
+                    "suggest": pick})
+    return out
+
+
+def advice_view(min_edge: dict | None = None):
+    """Price log card: the minimum edge each market's evidence points to so far (game lines and player props)."""
+    from htmltools import tags
+    me = min_edge or {}
+    rows = edge_advice(graded())
+    try:
+        from . import props
+        pr = props.prices_frame()
+        pr = pr[pr["kclv"].notna()].assign(mk="PROP") if len(pr) else pr
+        rows += edge_advice(pr.rename(columns={"kclv": "cv"}), market_col="mk", label="Player props") if len(pr) else []
+    except Exception:
+        pass
+    if not rows:
+        return None
+    cur = lambda r: me.get("props", me.get("nfl")) if r["key"] == "PROP" else (
+        me.get("nfl") if r["key"] in ("SPREAD", "TOTAL", "ML") else me.get("soccer"))
+    body = []
+    for r in rows:
+        c = cur(r)
+        best = next(((e, n, a) for e, n, a in r["steps"] if e == r["suggest"]), None)
+        say = (f"{r['suggest']:.0%}+ ({best[1]:,} prices, {best[2]:+.1%} vs the close)" if best else
+               f"not enough yet: needs {ADVICE_MIN_N} graded prices at one edge beating the close by {ADVICE_CLV:.0%}")
+        at3 = next(((n, a) for e, n, a in r["steps"] if abs(e - 0.03) < 1e-9), (0, None))
+        body.append(tags.tr(tags.td(r["market"], tags.small(f"{r['graded']:,} graded")),
+                            tags.td(f"{c:.0%}" if c is not None else "-"),
+                            tags.td(f"{at3[0]:,}" + (f" · {at3[1]:+.1%}" if at3[1] is not None else "")),
+                            tags.td(say)))
+    return tags.div(tags.h6("Minimum edge by market: what the evidence says so far"), tags.div(tags.table(
+        tags.thead(tags.tr(*[tags.th(h) for h in ("Market", "Your minimum", "Prices at 3%+ · vs close", "Evidence points to")])),
+        tags.tbody(*body), class_="bk"), class_="sect"),
+        tags.div(f"For each market, the smallest edge whose DraftKings prices beat Kalshi's closing price by "
+                 f"{ADVICE_CLV:.0%} or more on average, over {ADVICE_MIN_N}+ graded prices. Advice only: your minimum "
+                 "edge stays what you set (settings.json, min_edge). Expect 'not enough yet' for a few weeks.",
+                 class_="note"), class_="hcard")
+
+
 def text_report() -> str:
     d = frame()
     if d.empty:
@@ -308,6 +370,12 @@ def view():
         prop_card = props.price_view()
     except Exception:
         prop_card = None
+    try:
+        from .slate import user_config
+        advice = advice_view(user_config().get("min_edge"))
+    except Exception:
+        advice = None
+    prop_card = tags.div(prop_card, advice) if advice is not None else prop_card
     head = tags.h5("Price log: which edges beat the closing line", style="margin-top:26px")
     intro = tags.div("Every run saves every book's price with the edge the model saw. Once a game kicks off, each "
                      "DraftKings price is checked against Kalshi's last price before kickoff (the sharp close; "

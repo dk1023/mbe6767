@@ -84,13 +84,13 @@ def typical(hist: pd.DataFrame, stat: str, team_pts_hist: np.ndarray | None, pos
 
 
 def simulate(mean: float, cv: float, stat: str, team_pts: float, ks, seed: int = 0, n: int = N_SIMS,
-             team_draws: np.ndarray | None = None) -> tuple[dict, float]:
+             team_draws: np.ndarray | None = None, center: float = 22.5) -> tuple[dict, float]:
     """({k: chance he gets at least k}, his median: the middle simulated game) from n simulated games. team_draws:
     his team's score in each simulated game (else drawn around team_pts). Yards are skewed (a few big games pull
     the average up), so the median, not the average, says which side of a line most games land on."""
     rng = np.random.default_rng(seed)
     t = team_draws if team_draws is not None else np.clip(rng.normal(team_pts, TEAM_SD, n), 0, None)
-    mu = mean * (np.clip(t, 3, None) / 22.5) ** ELASTIC.get(stat, 0.5)
+    mu = mean * (np.clip(t, 3, None) / center) ** ELASTIC.get(stat, 0.5)
     if stat in COUNT:
         # Poisson with a gamma-spread rate: extra spread from the player's own game-to-game swings
         shape = 1 / max(cv ** 2 - 1 / max(mean, 1e-6), 0.05)
