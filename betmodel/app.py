@@ -1176,7 +1176,10 @@ def soccer_props_board(d):
                                                                                    if r.get("lam") else "")
                if r.get("p_sim") is not None else "sim: not enough minutes")
         kal = (f"Kalshi {r['kal']:.0%} · value {r['edge']:+.1%}" if r.get("kal") is not None else "Kalshi: not open")
-        return ui.tags.tr(ui.tags.td(ui.tags.b(r["player"]), ui.tags.small(what + (f" · {r['pos']}" if r.get("pos") else ""))),
+        mins = (f" · ~{r['mins']:.0f} min" + (f" ({r['lineup']} XI)" if r.get("lineup") else "")
+                if r.get("mins") is not None else "")
+        return ui.tags.tr(ui.tags.td(ui.tags.b(r["player"]),
+                                     ui.tags.small(what + (f" · {r['pos']}" if r.get("pos") else "") + mins)),
                           ui.tags.td(amer(r["odds"]), style="white-space:nowrap"),
                           ui.tags.td(ui.span("BET", class_="kchip rec") if r.get("rec") else None,
                                      ui.tags.small(sim), ui.tags.small(kal)))
@@ -1194,10 +1197,12 @@ def soccer_props_board(d):
         if any(r["team"] == t for r in rows) else ui.div("No DraftKings goalscorer prices for this team.", class_="note"),
         class_="pteam", style=None if t == first else "display:none", **{"data-team": t}) for t, _ in sides]
     return ui.div(ui.h6("Player props: goalscorers"), tabs, *tables, ui.div(
-        "Sim: his chance from his expected goals per 90 (FotMob, recent matches counting more) and his usual "
-        "minutes, scaled to the goals the model expects his team to score here. Tested on 10,000 settled Kalshi "
-        "goalscorer markets: it ranks players sensibly but runs about 2 points low, and Kalshi is more accurate, so "
-        "it's shown for information only and doesn't veto. "
+        "Sim: his chance from his expected goals per 90 (FotMob, recent matches counting more) and his expected "
+        "minutes, scaled to the goals the model expects his team to score here. Minutes come from the lineup when "
+        "there is one (a starter's usual minutes when he starts; a substitute's otherwise): confirmed about an hour "
+        "before kickoff, FotMob's predicted XI before that. Tested on 10,000 settled Kalshi goalscorer markets with "
+        "the lineups known, it's well calibrated and nearly as accurate as Kalshi (log-loss 0.247 vs 0.246), but not "
+        "more, so it's shown for information and doesn't veto. "
         "Kalshi: its goalscorer prices open around match day; value is DraftKings' price at Kalshi's chance. BET: "
         "beats Kalshi's price by your soccer minimum edge with every rule passing (prices up to +500); those are "
         "tracked.", class_="note"), class_="sect pboard")

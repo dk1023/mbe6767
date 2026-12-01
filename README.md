@@ -407,8 +407,12 @@ usual minutes. Tested on 10,187 settled Kalshi goalscorer markets (Oct 21 - Nov 
 each match): it ranks players better than a flat guess (Brier 0.080 vs 0.086) but runs low (7.4% said, 9.5%
 scored), and Kalshi is more accurate (log-loss 0.246 vs 0.268 on its 551 tight quotes; mixing them only hurt).
 Where it was 5+ points under Kalshi, scorers came in above Kalshi's price, so unlike the NFL simulation it doesn't
-veto; a scale-up fitted on the first weeks made the later weeks worse, so none is applied. It's shown for
-information. A goalscorer prop is recommended by the same rules as an NFL prop, with soccer's minimum edge and
+veto; a scale-up fitted on the first weeks made the later weeks worse, so none is applied. The low bias came
+from minutes, so the minutes now come from the lineup when there is one (a starter's usual minutes when he
+starts, a substitute's otherwise; confirmed about an hour before kickoff, FotMob's predicted XI before that).
+Tested with each match's actual starters, as a confirmed lineup gives: anytime scorers 8.9% said vs 9.5% scored,
+log-loss 0.291 -> 0.277 in both halves of the season, and against Kalshi 0.247 vs Kalshi's 0.246, nearly as good
+but not better. So it's still shown for information only. A goalscorer prop is recommended by the same rules as an NFL prop, with soccer's minimum edge and
 prices up to +500, tracked in the Pick tracker and graded from ESPN's match events (a player who didn't take part
 is void). Kalshi's goalscorer markets are thin (a tight quote before kickoff on about 9% of them), so these bets
 will be rare. Like the NFL props, DraftKings' prices reach GitHub's runs through the PC.
