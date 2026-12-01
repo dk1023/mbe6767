@@ -127,6 +127,15 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         details += kept
         notes.append(f"Soccer pricing failed on this run ({type(e).__name__}: {e}); showing the {len(kept)} soccer "
                      "games from the last run")
+    spcands = []
+    try:  # soccer goalscorer props: like the NFL props, an extra that never costs the run its other bets
+        from . import props_soccer
+        spcands, spnotes = props_soccer.soccer_props(details[n0:], cfg, lambda nm: ds.resolve_team(nm, sm.teams))
+        notes += spnotes
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        notes.append(f"Soccer props failed on this run ({type(e).__name__}: {e})")
     n_carry = _carry_started(details, load_last())
     if n_carry:
         notes.append(f"Kept the pre-kickoff prediction and bet for {n_carry} game(s) under way or finished")
@@ -148,7 +157,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     except Exception as e:
         notes.append(f"Price log grading failed: {e}")
 
-    recommended = sorted(ncands + scands + pcands, key=lambda c: c["game_date"])
+    recommended = sorted(ncands + scands + pcands + spcands, key=lambda c: c["game_date"])
     new = picks.log(recommended) if log_picks else []
     if log_picks:
         try:
@@ -390,6 +399,9 @@ def describe_bet(p: dict) -> str:
     """Plain-English bet, e.g. 'TB +4.5', 'Chelsea to win', 'Over 2.5 goals', 'Bryce Young over 233.5 passing yards'."""
     m, s, line = p["market"], str(p["selection"]), p.get("line")
     if m == "PROP":
+        if p.get("sport") == "soccer":
+            from . import props_soccer
+            return props_soccer.describe(p)
         from . import props
         return props.describe(p)
     if m == "1X2":

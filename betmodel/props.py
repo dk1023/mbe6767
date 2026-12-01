@@ -206,11 +206,18 @@ def send_dk() -> str:
     if not (rp and tk):
         return "GitHub isn't set up on this PC (keys.bat)"
     offers, errs = _dk_direct()
-    if not offers:
+    try:  # soccer goalscorer prices too (props_soccer): DraftKings refuses GitHub's servers for those as well
+        from . import props_soccer as PSO
+        soccer, _ = PSO.dk_offers(list(PSO.DK_LEAGUES))
+    except Exception:
+        soccer = []
+    if not offers and not soccer:
         return "DraftKings listed no props" + (f" ({errs[0]})" if errs else "")
     now = pd.Timestamp.now(tz="UTC")
     body = {"at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "cols": SHARED_COLS,
-            "rows": [[str(o[c]) if c == "kickoff" else o[c] for c in SHARED_COLS] for o in offers]}
+            "rows": [[str(o[c]) if c == "kickoff" else o[c] for c in SHARED_COLS] for o in offers],
+            "soccer_cols": SOCCER_COLS,
+            "soccer": [[str(o[c]) if c == "kickoff" else o[c] for c in SOCCER_COLS] for o in soccer]}
     tmp = Path(tempfile.mkdtemp(prefix="oddsea-props-"))
     try:
         p = tmp / f"{SHARED}-{now:%Y%m%dT%H%M%SZ}.json.gz"
@@ -219,7 +226,7 @@ def send_dk() -> str:
         cloud._prune_assets(rp, SHARED, 2, tk)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return f"Sent {len(offers):,} DraftKings prop prices to GitHub"
+    return f"Sent {len(offers):,} DraftKings NFL prop prices and {len(soccer):,} soccer goalscorer prices to GitHub"
 
 
 AUTO_RUN_H = 6     # with each send, the PC starts a model run on GitHub when a game kicks off within this many hours
@@ -271,20 +278,26 @@ def maybe_start_run() -> str:
             f"{(ko - now).total_seconds() / 3600:.1f} h)")
 
 
-def _shared() -> tuple[list[dict], float | None]:
-    """(offers, minutes old) from the newest prices the PC sent; no offers when there are none or they're stale."""
+SOCCER_COLS = ["comp", "dk_home", "dk_away", "kickoff", "player", "side_team", "k", "odds"]
+_SHARED_BODY: dict = {}
+
+
+def _shared_body():
+    """(the newest file of prices the PC sent, minutes old); (None, age) when there's none or it's stale."""
     import gzip
     import shutil
     import tempfile
     from . import cloud
+    if "v" in _SHARED_BODY and time.time() - _SHARED_BODY["at"] < 300:
+        return _SHARED_BODY["v"]
     rp, tk = cloud.repo(), cloud.token()
     a = cloud._assets(cloud._release(rp, tk), SHARED) if rp else []
     if not a:
-        return [], None
+        return None, None
     t = cloud._asset_time(a[0])
     age = (pd.Timestamp.now(tz="UTC") - pd.Timestamp(t)).total_seconds() / 60 if t else None
     if age is None or age > SHARED_MAX_MIN:
-        return [], age
+        return None, age
     tmp = Path(tempfile.mkdtemp(prefix="oddsea-props-"))
     try:
         f = tmp / a[0]["name"]
@@ -292,6 +305,32 @@ def _shared() -> tuple[list[dict], float | None]:
         body = json.loads(gzip.decompress(f.read_bytes()))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    _SHARED_BODY.update(v=(body, age), at=time.time())  # one download a run, for the NFL and soccer props alike
+    return body, age
+
+
+def _shared_rows(kind: str = "soccer") -> tuple[list[dict], float | None]:
+    """The soccer goalscorer prices the PC sent (as props_soccer.dk_offers returns them), and how old they are."""
+    body, age = _shared_body()
+    if not body:
+        return [], age
+    now = pd.Timestamp.now(tz="UTC").tz_localize(None)
+    out = []
+    for row in body.get(kind) or []:
+        o = dict(zip(body.get(f"{kind}_cols") or SOCCER_COLS, row))
+        o["kickoff"] = _ko(o.get("kickoff"))
+        if o["kickoff"] is None or o["kickoff"] <= now:
+            continue
+        o.update(pn=norm(o["player"]), k=int(o["k"]), odds=float(o["odds"]), book="draftkings")
+        out.append(o)
+    return out, age
+
+
+def _shared() -> tuple[list[dict], float | None]:
+    """(offers, minutes old) from the newest prices the PC sent; no offers when there are none or they're stale."""
+    body, age = _shared_body()
+    if not body:
+        return [], age
     now = pd.Timestamp.now(tz="UTC").tz_localize(None)
     out = []
     for row in body.get("rows") or []:

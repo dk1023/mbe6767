@@ -1158,8 +1158,48 @@ def soccer_detail(d, unit):
                    ui.div(abs_col(H, hn, "home"), abs_col(A, an, "away"), class_="inj"), class_="sect")
     note = ui.div("EV uses fair probabilities: 5% model, 95% sharp market (Kalshi, else Betfair), the mix that tested "
                   "best. Positive EV in green.", class_="note")
-    return ui.div(BACK, detail_header(d), head, reco_box(d, unit), bars, sim_section(d), t1, t2, extra, avail, note,
-                  class_="detail")
+    return ui.div(BACK, detail_header(d), head, reco_box(d, unit), bars, sim_section(d), t1, t2, extra,
+                  soccer_props_board(d), avail, note, class_="detail")
+
+
+def soccer_props_board(d):
+    """Goalscorer props, sportsbook style, a button per team: DraftKings' price, the simulation's chance (his share
+    of his team's expected goals), Kalshi's chance and value when it's open, BET where every rule passes."""
+    rows = [r for r in d.get("sprops") or [] if r.get("odds")]
+    if not rows:
+        return None
+    hn, an = team_meta(d, "home")["name"], team_meta(d, "away")["name"]
+
+    def row(r):
+        what = "To score" if r["k"] == 1 else f"{r['k']}+ goals"
+        sim = (f"sim {r['p_sim']:.0%} · fair {amer(1 / max(r['p_sim'], 1e-9))}" + (f" · {r['lam']:.2f} xG"
+                                                                                   if r.get("lam") else "")
+               if r.get("p_sim") is not None else "sim: not enough minutes")
+        kal = (f"Kalshi {r['kal']:.0%} · value {r['edge']:+.1%}" if r.get("kal") is not None else "Kalshi: not open")
+        return ui.tags.tr(ui.tags.td(ui.tags.b(r["player"]), ui.tags.small(what + (f" · {r['pos']}" if r.get("pos") else ""))),
+                          ui.tags.td(amer(r["odds"]), style="white-space:nowrap"),
+                          ui.tags.td(ui.span("BET", class_="kchip rec") if r.get("rec") else None,
+                                     ui.tags.small(sim), ui.tags.small(kal)))
+
+    pick = ("(function(b){var box=b.closest('.pboard');box.querySelectorAll('.pteam').forEach(function(t)"
+            "{t.style.display=t.getAttribute('data-team')===b.getAttribute('data-team')?'':'none'});"
+            "box.querySelectorAll('.ptabs button').forEach(function(x){x.classList.toggle('on',x===b)})})(this)")
+    sides = [(d["home"], hn), (d["away"], an)]
+    first = next((t for t, _ in sides if any(r["team"] == t for r in rows)), d["home"])
+    tabs = ui.div(*[ui.tags.button(nm, type="button", class_="on" if t == first else None, onclick=pick,
+                                   **{"data-team": t}) for t, nm in sides], class_="chips ptabs")
+    tables = [ui.div(ui.tags.table(
+        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Player", "DraftKings", "Sim · Kalshi")])),
+        ui.tags.tbody(*[row(r) for r in rows if r["team"] == t]), class_="bk props")
+        if any(r["team"] == t for r in rows) else ui.div("No DraftKings goalscorer prices for this team.", class_="note"),
+        class_="pteam", style=None if t == first else "display:none", **{"data-team": t}) for t, _ in sides]
+    return ui.div(ui.h6("Player props: goalscorers"), tabs, *tables, ui.div(
+        "Sim: his chance from his expected goals per 90 (FotMob, recent matches counting more) and his usual "
+        "minutes, scaled to the goals the model expects his team to score here. Unlike the NFL simulation, it hasn't "
+        "been tested against settled soccer props yet, so it's shown for information only and doesn't veto. "
+        "Kalshi: its goalscorer prices open around match day; value is DraftKings' price at Kalshi's chance. BET: "
+        "beats Kalshi's price by your soccer minimum edge with every rule passing (prices up to +500); those are "
+        "tracked.", class_="note"), class_="sect pboard")
 
 
 # ---------------------------------------------------------------------------------- UI

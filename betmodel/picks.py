@@ -324,21 +324,22 @@ def settle(soccer_df: pd.DataFrame | None = None, nfl_games: pd.DataFrame | None
         if gd > today:
             continue
         res = None
-        if p.market == "PROP":  # player props: the player's line in ESPN's box score
-            from . import props
+        if p.market == "PROP":  # player props: the player's line in ESPN's box score (soccer: its goal events)
+            from . import props, props_soccer
             try:
-                res = props.settle_pick(p, espn_index)
+                res = (props_soccer.settle_pick(p, espn_index) if p.sport == "soccer" else
+                       props.settle_pick(p, espn_index))
             except Exception as e:
                 print(f"  ! grading prop #{p.id}: {e}")
             if res is None:
                 if today - gd > pd.Timedelta(days=10):
                     db.update_pick(p.id, status="void", pnl=0.0, settled_at=db.now(), score="no result found")
-                    msgs.append(f"void   #{p.id} {props.describe(p._asdict())} (no result found)")
+                    msgs.append(f"void   #{p.id} {(props_soccer.describe if p.sport == 'soccer' else props.describe)(p._asdict())} (no result found)")
                 continue
             status, score = res[0], res[1]
             pnl = _pnl(status, p.stake, p.odds)
             db.update_pick(p.id, status=status, score=score, pnl=round(pnl, 2), settled_at=db.now())
-            msgs.append(f"{status:<6} #{p.id} {p.away} @ {p.home} {props.describe(p._asdict())} @ {p.odds:.2f}  "
+            msgs.append(f"{status:<6} #{p.id} {p.away} @ {p.home} {(props_soccer.describe if p.sport == 'soccer' else props.describe)(p._asdict())} @ {p.odds:.2f}  "
                         f"{score}  P/L {pnl:+.2f}")
             continue
         if p.sport == "soccer" and soccer_df is not None:
