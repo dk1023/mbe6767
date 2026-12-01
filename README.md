@@ -403,10 +403,15 @@ goalscorer board with a button per team: DraftKings' anytime and 2+ goals prices
 Kalshi's chance and value when its goalscorer markets are open (around match day; often thin, so only tight
 quotes count). The simulation shares out the goals the model expects each team to score by each player's expected
 goals per 90 (FotMob, recent matches counting more, pulled toward his position's when he has few minutes) and his
-usual minutes. It hasn't been tested against settled soccer props yet, so it's shown for information only and
-can't veto. A goalscorer prop is recommended by the same rules as an NFL prop, with soccer's minimum edge and
+usual minutes. Tested on 10,187 settled Kalshi goalscorer markets (Oct 21 - Nov 30 2026, FotMob data from before
+each match): it ranks players better than a flat guess (Brier 0.080 vs 0.086) but runs low (7.4% said, 9.5%
+scored), and Kalshi is more accurate (log-loss 0.246 vs 0.268 on its 551 tight quotes; mixing them only hurt).
+Where it was 5+ points under Kalshi, scorers came in above Kalshi's price, so unlike the NFL simulation it doesn't
+veto; a scale-up fitted on the first weeks made the later weeks worse, so none is applied. It's shown for
+information. A goalscorer prop is recommended by the same rules as an NFL prop, with soccer's minimum edge and
 prices up to +500, tracked in the Pick tracker and graded from ESPN's match events (a player who didn't take part
-is void). Like the NFL props, DraftKings' prices reach GitHub's runs through the PC.
+is void). Kalshi's goalscorer markets are thin (a tight quote before kickoff on about 9% of them), so these bets
+will be rare. Like the NFL props, DraftKings' prices reach GitHub's runs through the PC.
 
 **Runs before kickoffs, PC on or off.** GitHub skips most of its scheduled runs, so each model run that finds a
 kickoff within 6 hours lines up the next one about 20 minutes later (the "OddSea next run" workflow waits 18

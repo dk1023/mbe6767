@@ -13,8 +13,15 @@
 A goalscorer prop is RECOMMENDED by the same rules as an NFL prop (props.PROP_RULES), except the price can be as
 long as +500 (goalscorer prices are long by nature): DraftKings pays at least your minimum edge (soccer's) more
 than Kalshi's price, it still does at the worse side of Kalshi's quote, the edge isn't implausibly big, one per
-player and at most three a match. The simulation is shown, not used: it hasn't been tested against settled
-soccer props yet, so it can't veto.
+player and at most three a match.
+
+Tested Nov 30 2026 on 10,187 settled Kalshi goalscorer markets (Oct 21 - Nov 30, FotMob data from before each
+match): the simulation ranks players better than a flat guess (Brier 0.080 vs 0.086 on anytime scorers) but runs
+low (7.4% said, 9.5% happened), and Kalshi is more accurate (log-loss 0.246 vs 0.268 on its 551 tight quotes;
+mixing the two only hurt). Where the simulation was 5+ points under Kalshi, scorers came in ABOVE Kalshi's price,
+so it doesn't veto; a scale-up fitted on the first weeks made the later weeks worse, so none is applied. It's
+shown for information. Kalshi's goalscorer markets are thin (a tight quote before kickoff on about 9% of them),
+so soccer prop bets will be rare.
 """
 from __future__ import annotations
 
@@ -157,15 +164,17 @@ class Scorers:
                 continue
         return None
 
-    def players(self, tid: int, n_matches: int = 10) -> dict:
+    def players(self, tid: int, n_matches: int = 10, before=None) -> dict:
         """{player name (normalised): (expected goals per 90, expected minutes, position, FotMob name)} for a team's
-        players from its last n matches."""
-        tm = self.m[(self.m["home_id"] == tid) | (self.m["away_id"] == tid)].tail(n_matches)
+        players from its last n matches (before `before`, when given: for testing on past matches)."""
+        mm = self.m if before is None else self.m[self.m["utc"] < pd.Timestamp(before)]
+        tm = mm[(mm["home_id"] == tid) | (mm["away_id"] == tid)].tail(n_matches)
         if tm.empty:
             return {}
         ids = tm["id"].tolist()
         x = self.a[(self.a["team_id"] == tid) & (self.a["match_id"].isin(ids))]
-        hist = self.a[self.a["team_id"] == tid].sort_values("utc")
+        hist = self.a[(self.a["team_id"] == tid) & (self.a["utc"] < (pd.Timestamp(before) if before is not None
+                                                                         else pd.Timestamp.max))].sort_values("utc")
         out = {}
         for pn, g in x.groupby("pn"):
             share = float(g["minutes"].sum()) / (90.0 * len(ids))   # his share of the team's minutes lately

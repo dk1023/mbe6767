@@ -1195,8 +1195,9 @@ def soccer_props_board(d):
         class_="pteam", style=None if t == first else "display:none", **{"data-team": t}) for t, _ in sides]
     return ui.div(ui.h6("Player props: goalscorers"), tabs, *tables, ui.div(
         "Sim: his chance from his expected goals per 90 (FotMob, recent matches counting more) and his usual "
-        "minutes, scaled to the goals the model expects his team to score here. Unlike the NFL simulation, it hasn't "
-        "been tested against settled soccer props yet, so it's shown for information only and doesn't veto. "
+        "minutes, scaled to the goals the model expects his team to score here. Tested on 10,000 settled Kalshi "
+        "goalscorer markets: it ranks players sensibly but runs about 2 points low, and Kalshi is more accurate, so "
+        "it's shown for information only and doesn't veto. "
         "Kalshi: its goalscorer prices open around match day; value is DraftKings' price at Kalshi's chance. BET: "
         "beats Kalshi's price by your soccer minimum edge with every rule passing (prices up to +500); those are "
         "tracked.", class_="note"), class_="sect pboard")
