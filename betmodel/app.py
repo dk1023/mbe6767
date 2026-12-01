@@ -428,7 +428,7 @@ def _why_text(d, b, kind) -> str:
         # an exchange's own price: the slate checked it against the other venues (never its own mid price)
         pw = b.get("p_win") if b.get("p_win") is not None else b["model_prob"]
         return (f"{BOOKS[b['book']]} sells {bet} at {price} with its fee included, which needs {need:.0%}. "
-                f"{VENUE_OTHERS[b['book']].capitalize()} put it at {b['p_win_mkt']:.0%} (an exchange's own price "
+                f"{VENUE_OTHERS[b['book']]} put it at {b['p_win_mkt']:.0%} (an exchange's own price "
                 f"never checks itself); with the model blended in, {pw:.0%}: edge {b['edge']:+.1%}.")
     v = PK.bet_views(d, b)
     if v is None:
