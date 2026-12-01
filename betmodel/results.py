@@ -377,8 +377,10 @@ def view(unit: float = 10.0, limit: int = 200):
     rec = bet_record(d[d["source"] == "auto"])
     top = tags.div(
         tags.div(tags.h4("How the bets did"),
-                 tags.div("Recommended bets are the ones worth money: DraftKings beats the sharp price (Kalshi, no vig) "
-                          "by your minimum edge. Every other game shows the model's lean or least-bad bet, which "
+                 tags.div("Recommended bets are the ones worth money: a price at DraftKings, Kalshi or Polymarket "
+                          "beats the sharp price (the exchanges' mid prices, no vig; an exchange's own price is checked "
+                          "against the other venues) by your minimum edge. Every other game shows the model's lean or "
+                          "least-bad bet, which "
                           "aren't expected to profit. Profit assumes exactly 1 unit on every bet. The prediction column "
                           "is OddSea's call on who wins (soccer: home win / draw / away win): the model blended with "
                           "the market it saw before the game, about 90% market, which matched the books' closing line "

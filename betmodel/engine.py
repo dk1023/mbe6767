@@ -40,10 +40,12 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     cfg = cfg or slate.user_config()
     tuned = slate.tuned()
     notes = []
-    if cfg.get("odds_source", "free") != "odds_api":  # Kalshi's price lists, fetched together in the background
+    if cfg.get("odds_source", "free") != "odds_api":  # Kalshi's and Polymarket's price lists, in the background
         import threading
-        from . import freeodds
-        threading.Thread(target=freeodds.warm, args=(["NFL"] + list(cfg["soccer_comps"]),), daemon=True).start()
+        from . import freeodds, polymarket
+        comps = ["NFL"] + list(cfg["soccer_comps"])
+        threading.Thread(target=freeodds.warm, args=(comps,), daemon=True).start()
+        threading.Thread(target=polymarket.warm, args=(comps,), daemon=True).start()
     progress(0.04, "Loading NFL schedule, lines, QBs and injury reports")
     g = nfl.load_games()
     nm = nfl.NFLModel(nfl.NFLParams(**tuned.get("nfl", {}).get("params", {}))).fit(g)
@@ -75,7 +77,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     progress(0.45, "Fitting soccer ratings")
     sm = SoccerModel(SoccerParams(**tuned.get("soccer", {}).get("params", {}))).fit(df)
     details: list = []
-    progress(0.63, "Pricing the NFL week: DraftKings vs the sharp price (Kalshi)")
+    progress(0.63, "Pricing the NFL week: DraftKings, Kalshi and Polymarket vs the sharp price")
     try:
         nrows, ncands, sw = slate.nfl_slate(nm, g, None, cfg, details)
         _stamp(details)

@@ -6,9 +6,16 @@
               ladders. Its mid prices sit within about 1-2 points of Pinnacle's no-vig prices, so it stands in
               as the sharp price. A Kalshi price is used only when its bid/ask gap is tight (MAX_GAP), so thin
               or stale quotes can't make fake edges. Stored as fair decimal odds (1 / chance), book 'kalshi'.
+  Polymarket  Polymarket US, the other regulated US exchange (polymarket.py): the same markets, book
+              'polymarket'. The sharp price is the exchanges' mid prices averaged (odds_api.refs).
+
+Places to bet: DraftKings ('draftkings'), and Kalshi / Polymarket US at what a bet costs there: the ask (or
+1 - bid for the other side) plus the taker fee, as decimal odds (books 'kalshi_buy', 'polymarket_buy'). An
+exchange price is checked against the OTHER venues (ref_probs): never against its own mid price, which it can
+never beat once the fee is paid.
 
 Records: {(home, away): {'date': kickoff UTC, 'h2h': {book: {H, A[, D]}}, 'spreads': {book: {H: (line, price),
-A: ...}}, 'totals': {book: {OVER: (line, price), UNDER: ...}}, 'updated': {}}}
+A: ...}}, 'totals': {book: {OVER: (line, price), UNDER: ...}}, 'updated': {}, 'ladder': {exchange: {...}}}}
 """
 from __future__ import annotations
 
@@ -16,9 +23,10 @@ import json
 import re
 import urllib.request
 
+import numpy as np
 import pandas as pd
 
-from . import db, espn
+from . import db, espn, odds as O
 
 KALSHI_API = "https://api.elections.kalshi.com/trade-api/v2"
 KALSHI = KALSHI_API + "/markets"
@@ -27,8 +35,10 @@ SERIES = {"NFL": ("KXNFLGAME", "KXNFLSPREAD", "KXNFLTOTAL"), "EPL": ("KXEPLGAME"
           "LALIGA": ("KXLALIGAGAME", None, "KXLALIGATOTAL"), "SERIEA": ("KXSERIEAGAME", None, "KXSERIEATOTAL"),
           "UCL": ("KXUCLGAME", None, "KXUCLTOTAL"), "UEL": ("KXUELGAME", None, "KXUELTOTAL")}
 NFL_CODES = {"JAC": "JAX", "LAR": "LA", "WSH": "WAS"}  # Kalshi -> nflverse
-MAX_GAP = 0.04   # widest bid/ask (dollars on a $1 contract) for a Kalshi price to count as the sharp price
+MAX_GAP = 0.04   # widest bid/ask (dollars on a $1 contract) for an exchange price to count (sharp price or bet)
 CACHE_H = 0.05   # 3 minutes
+KALSHI_FEE = 0.07  # Kalshi's taker fee: 0.07 x contracts x price x (1 - price), rounded up to the cent per order
+EXCHANGES = {"kalshi_buy": "kalshi", "polymarket_buy": "polymarket"}  # place to bet -> its mid-price book
 
 
 def _get(url: str):
@@ -71,15 +81,43 @@ def warm(comps: list[str], workers: int = 8) -> None:
         list(ex.map(one, series))
 
 
-def _mid(m: dict):
-    """Mid price as a chance, or None when the quote is too wide (or empty) to trust."""
+def _ba(m: dict):
+    """(bid, ask) for Yes, or None when the quote is too wide (or empty) to trust."""
     try:
         b, a = float(m["yes_bid_dollars"]), float(m["yes_ask_dollars"])
     except (TypeError, ValueError, KeyError):
         return None
     if a <= 0 or b <= 0 or a < b or a - b > MAX_GAP:
         return None
-    return (a + b) / 2
+    return b, a
+
+
+def _mid(m: dict):
+    """Mid price as a chance, or None when the quote is too wide (or empty) to trust."""
+    q = _ba(m)
+    return None if q is None else (q[0] + q[1]) / 2
+
+
+def kalshi_fee() -> float:
+    """Kalshi's taker fee coefficient (settings.json "fees": {"kalshi": x} overrides it)."""
+    try:
+        from .slate import user_config
+        v = (user_config().get("fees") or {}).get("kalshi")
+        return KALSHI_FEE if v is None else float(v)
+    except Exception:
+        return KALSHI_FEE
+
+
+def buy_odds(price, coef: float = KALSHI_FEE) -> float | None:
+    """Decimal odds for buying a contract at `price` dollars, the taker fee included (Kalshi rounds the fee up to
+    the cent per order: about 0.1-0.2% more on a $5 bet, which the minimum edge covers)."""
+    try:
+        p = float(price)
+    except (TypeError, ValueError):
+        return None
+    if not 0 < p < 1:
+        return None
+    return 1 / (p + coef * p * (1 - p))
 
 
 def _code(m: dict) -> str:  # 'KXNFLGAME-26NOV30CARTB' -> '26NOV30CARTB'
@@ -111,8 +149,38 @@ def _main_line(points):
     return min(pts, key=lambda t: abs(t[1] - 0.5)) if pts else None
 
 
+def contract_price(odds, book) -> float | None:
+    """For a Kalshi / Polymarket bet: the contract price in cents that costs `odds` once the taker fee is added
+    (what to look for on the exchange, which shows prices, not odds). None for other books."""
+    if book not in EXCHANGES:
+        return None
+    try:
+        t = 1 / float(odds)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+    if book == "kalshi_buy":
+        c = kalshi_fee()
+    else:
+        from .polymarket import FEE, fee_override
+        ov = fee_override()
+        c = FEE if ov is None else ov
+    disc = (1 + c) ** 2 - 4 * c * t  # p + c p (1 - p) = t, solved for p
+    if not 0 < t < 1 or c <= 0 or disc < 0:
+        return None
+    return 100 * ((1 + c) - disc ** 0.5) / (2 * c)
+
+
+def _main_pt(pts: list):
+    """From [(line, chance, *more)], the entry whose chance is closest to 50% (the 'main' line)."""
+    ok = [t for t in pts if t[1] is not None and 0.03 < t[1] < 0.97]
+    return min(ok, key=lambda t: abs(t[1] - 0.5)) if ok else None
+
+
 def kalshi_nfl() -> dict:
-    """{(home, away): {'date', 'h2h', 'spreads', 'totals'}} from Kalshi's NFL winner / spread / total markets."""
+    """{(home, away): {'date', 'h2h', 'spreads', 'totals'}} from Kalshi's NFL winner / spread / total markets:
+    mid prices as fair odds (the sharp price), plus '*_buy' (what a bet costs at Kalshi, fee included) and
+    'ladder' (mid chances at every tight line, home team's terms)."""
+    cf = kalshi_fee()
     ev = {}
     for m in kalshi_markets("KXNFLGAME"):
         ev.setdefault(_code(m), {})[_suffix(m)] = m
@@ -129,46 +197,66 @@ def kalshi_nfl() -> dict:
         else:
             continue
         rec = {"date": _kick(ms[home], code), "h2h": {}, "spreads": {}, "totals": {}, "_h": home, "_a": away,
+               "h2h_buy": {}, "spreads_buy": {}, "totals_buy": {}, "ladder": {},
                "kalshi": {"code": code, "s_game": "KXNFLGAME", "s_spread": "KXNFLSPREAD", "s_total": "KXNFLTOTAL",
                           "home_k": home, "away_k": away}}
         ph, pa = _mid(ms[home]), _mid(ms[away])
         if ph and pa:
             ph = ph / (ph + pa)
             rec["h2h"] = {"H": 1 / ph, "A": 1 / (1 - ph)}
+            rec["ladder"]["ML"] = {"H": ph, "A": 1 - ph}
+            qh, qa = _ba(ms[home]), _ba(ms[away])  # each team's own Yes (a tie settles both No)
+            bh, ba = buy_odds(qh[1], cf), buy_odds(qa[1], cf)
+            if bh and ba:
+                rec["h2h_buy"] = {"H": bh, "A": ba}
         out[(NFL_CODES.get(home, home), NFL_CODES.get(away, away))] = rec
         bycode[code] = rec
-    # spreads: 'X wins by over s' -> chance the home margin beats a line
+    # spreads: 'X wins by over s' -> chance the home margin beats a line; Yes buys X -s, No buys the other team +s
     pts = {}
     for m in kalshi_markets("KXNFLSPREAD"):
         r, mt = bycode.get(_code(m)), re.match(r"([A-Z]+)(\d+)$", _suffix(m))
-        p, s = _mid(m), m.get("floor_strike")
-        if r is None or not mt or p is None or s is None:
+        q, s = _ba(m), m.get("floor_strike")
+        if r is None or not mt or q is None or s is None:
             continue
-        if mt.group(1) == r["_h"]:
-            pts.setdefault(_code(m), []).append((float(s), p))          # P(home margin > s)
-        elif mt.group(1) == r["_a"]:
-            pts.setdefault(_code(m), []).append((-float(s), 1 - p))     # P(home margin > -s)
+        b, a = q
+        p, s = (b + a) / 2, float(s)
+        if mt.group(1) == r["_h"]:    # P(home margin > s); buy home -s at the ask, away +s at 1 - bid
+            pts.setdefault(_code(m), []).append((s, p, a, 1 - b))
+        elif mt.group(1) == r["_a"]:  # P(home margin > -s); buy home +s at 1 - bid, away -s at the ask
+            pts.setdefault(_code(m), []).append((-s, 1 - p, 1 - b, a))
     for code, pl in pts.items():
-        b = _main_line(pl)
+        bycode[code]["ladder"]["SPREAD"] = {round(-x, 1): p for x, p, _, _ in pl}  # home line -> P(home covers)
+        b = _main_pt(pl)
         if b:
-            x, p = b  # home -x covers with chance p
+            x, p, bh, ba = b  # home -x covers with chance p
             bycode[code]["spreads"] = {"H": (-x, 1 / p), "A": (x, 1 / (1 - p))}
+            oh, oa = buy_odds(bh, cf), buy_odds(ba, cf)
+            if oh and oa:
+                bycode[code]["spreads_buy"] = {"H": (-x, oh), "A": (x, oa)}
     tp = {}
     for m in kalshi_markets("KXNFLTOTAL"):
-        p, s = _mid(m), m.get("floor_strike")
-        if _code(m) in bycode and p is not None and s is not None:
-            tp.setdefault(_code(m), []).append((float(s), p))
+        q, s = _ba(m), m.get("floor_strike")
+        if _code(m) in bycode and q is not None and s is not None:
+            b, a = q
+            tp.setdefault(_code(m), []).append((float(s), (b + a) / 2, a, 1 - b))  # over at the ask, under 1 - bid
     for code, pl in tp.items():
-        b = _main_line(pl)
+        bycode[code]["ladder"]["TOTAL"] = {round(s, 1): p for s, p, _, _ in pl}
+        b = _main_pt(pl)
         if b:
-            bycode[code]["totals"] = {"OVER": (b[0], 1 / b[1]), "UNDER": (b[0], 1 / (1 - b[1]))}
+            s, p, bo, bu = b
+            bycode[code]["totals"] = {"OVER": (s, 1 / p), "UNDER": (s, 1 / (1 - p))}
+            oo, ou = buy_odds(bo, cf), buy_odds(bu, cf)
+            if oo and ou:
+                bycode[code]["totals_buy"] = {"OVER": (s, oo), "UNDER": (s, ou)}
     for r in out.values():
         r.pop("_h"), r.pop("_a")
     return out
 
 
 def kalshi_soccer(comp: str, resolve) -> dict:
-    """{(home, away): {'date', 'h2h': {H, D, A}, 'totals': over/under 2.5}} from Kalshi's soccer markets."""
+    """{(home, away): {'date', 'h2h': {H, D, A}, 'totals': over/under 2.5}} from Kalshi's soccer markets (mid
+    prices), plus '*_buy' (what a bet costs at Kalshi, fee included) and 'ladder' (mid chances)."""
+    cf = kalshi_fee()
     gser, _, tser = SERIES[comp]
     ev = {}
     for m in kalshi_markets(gser):
@@ -201,23 +289,35 @@ def kalshi_soccer(comp: str, resolve) -> dict:
         if h is None:
             continue
         rec = {"date": _kick(tie, code), "h2h": {}, "spreads": {}, "totals": {},
+               "h2h_buy": {}, "spreads_buy": {}, "totals_buy": {}, "ladder": {},
                "kalshi": {"code": code, "s_game": gser, "s_spread": None, "s_total": tser, "home_k": hk, "away_k": ak}}
         ph, pdr, pa = _mid(ms[hk]), _mid(tie), _mid(ms[ak])
         if ph and pdr and pa:
             s = ph + pdr + pa
             rec["h2h"] = {"H": s / ph, "D": s / pdr, "A": s / pa}
+            rec["ladder"]["1X2"] = {"H": ph / s, "D": pdr / s, "A": pa / s}
+            buys = {k: buy_odds(_ba(mk)[1], cf) for k, mk in (("H", ms[hk]), ("D", tie), ("A", ms[ak]))}
+            if all(buys.values()):
+                rec["h2h_buy"] = buys
         out[(h, a)] = rec
         bycode[code] = rec
     if tser:
         for m in kalshi_markets(tser):
-            r, p = bycode.get(_code(m)), _mid(m)
-            if r is not None and p is not None and m.get("floor_strike") == 2.5:
+            r, q = bycode.get(_code(m)), _ba(m)
+            if r is not None and q is not None and m.get("floor_strike") == 2.5:
+                b, a = q
+                p = (b + a) / 2
                 r["totals"] = {"OVER": (2.5, 1 / p), "UNDER": (2.5, 1 / (1 - p))}
+                r["ladder"]["OU25"] = {2.5: p}
+                oo, ou = buy_odds(a, cf), buy_odds(1 - b, cf)
+                if oo and ou:
+                    r["totals_buy"] = {"OVER": (2.5, oo), "UNDER": (2.5, ou)}
     return out
 
 
 def prices(comp: str, resolve, days: int = 3) -> dict:
-    """DraftKings (ESPN) + Kalshi for one competition, keyed (home, away) in the model's team names."""
+    """DraftKings (ESPN) + Kalshi + Polymarket US for one competition, keyed (home, away) in the model's team
+    names."""
     out = {}
     try:
         games = espn.scoreboard(comp, days=days)
@@ -252,8 +352,89 @@ def prices(comp: str, resolve, days: int = 3) -> dict:
         for mk in ("h2h", "spreads", "totals"):
             if k.get(mk):
                 rec[mk]["kalshi"] = k[mk]
+            if k.get(mk + "_buy"):
+                rec[mk]["kalshi_buy"] = k[mk + "_buy"]
+        if k.get("ladder"):
+            rec.setdefault("ladder", {})["kalshi"] = k["ladder"]
         rec["kalshi"] = k.get("kalshi")
+    try:  # Polymarket US: joins the games already listed (its team codes never create a game on their own)
+        from . import polymarket as PM
+        ps = PM.nfl() if comp == "NFL" else PM.soccer(comp, resolve)
+    except Exception as e:
+        print(f"  ! Polymarket {comp}: {e}")
+        ps = {}
+    for key, p in ps.items():
+        rec = out.get(key)
+        if rec is None or (p.get("date") is not None and
+                           abs(pd.Timestamp(rec["date"]) - pd.Timestamp(p["date"])) > pd.Timedelta(days=2)):
+            continue
+        for mk in ("h2h", "spreads", "totals"):
+            for b, v in (p.get(mk) or {}).items():
+                if v:
+                    rec[mk][b] = v
+        if (p.get("ladder") or {}).get("polymarket"):
+            rec.setdefault("ladder", {})["polymarket"] = p["ladder"]["polymarket"]
     return out
+
+
+def _dk_novig(rec: dict, market: str, sel: str, line):
+    """DraftKings' no-vig chances for a market at the bet's line (same shape as ref_probs), or None."""
+    try:
+        if market in ("ML", "1X2"):
+            v = (rec.get("h2h") or {}).get("draftkings") or {}
+            sels = "HA" if market == "ML" else "HDA"
+            return list(O.devig([v[s] for s in sels], "shin")) if all(s in v for s in sels) else None
+        if market == "SPREAD":
+            v = (rec.get("spreads") or {}).get("draftkings") or {}
+            hl = float(line) if sel == "H" else -float(line)
+            if "H" in v and "A" in v and abs(float(v["H"][0]) - hl) < 1e-6:
+                return list(O.devig([v["H"][1], v["A"][1]], "mult"))
+            return None
+        if market in ("TOTAL", "OU25"):
+            v = (rec.get("totals") or {}).get("draftkings") or {}
+            if "OVER" in v and "UNDER" in v and abs(float(v["OVER"][0]) - float(line)) < 1e-6:
+                return list(O.devig([v["OVER"][1], v["UNDER"][1]], "mult"))
+    except (TypeError, ValueError, KeyError):
+        return None
+    return None
+
+
+def ref_probs(rec: dict, market: str, sel: str, line, venue: str | None = None) -> list | None:
+    """A bet's market as the venues OTHER than `venue` price it, averaged: each other exchange's mid price at the
+    same line (from its ladder), and DraftKings' no-vig price at the same line. An exchange's own price is never
+    the check on itself (after the fee it can never beat its own mid), and DraftKings alone isn't enough: at least
+    one other exchange must have a tight price there. Returns the whole market: [home, away] (ML; SPREAD at the
+    bet's line, home team's terms), [home, draw, away] (1X2) or [over, under] (TOTAL, OU25); else None."""
+    lad = rec.get("ladder") or {}
+    rows = []
+    try:
+        hl = None if market != "SPREAD" or line is None else round(float(line) if sel == "H" else -float(line), 1)
+        ln = None if line is None else round(float(line), 1)
+    except (TypeError, ValueError):
+        return None
+    for b in ("kalshi", "polymarket"):
+        if b == venue:
+            continue
+        L = lad.get(b) or {}
+        v = None
+        if market == "ML" and L.get("ML"):
+            v = [L["ML"]["H"], L["ML"]["A"]]
+        elif market == "1X2" and L.get("1X2"):
+            v = [L["1X2"][s] for s in "HDA"]
+        elif market == "SPREAD" and hl is not None and hl in (L.get("SPREAD") or {}):
+            p = L["SPREAD"][hl]
+            v = [p, 1 - p]
+        elif market in ("TOTAL", "OU25") and ln is not None and ln in (L.get(market) or {}):
+            p = L[market][ln]
+            v = [p, 1 - p]
+        if v:
+            rows.append(v)
+    if not rows:
+        return None
+    dk = _dk_novig(rec, market, sel, line)
+    if dk is not None and len(dk) == len(rows[0]) and all(np.isfinite(dk)):
+        rows.append(dk)
+    return [float(x) for x in np.mean(np.asarray(rows, float), axis=0)]
 
 
 # ------------------------------------------------------------------------------- closing prices (for grading)

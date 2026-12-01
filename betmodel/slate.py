@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
-from . import db, odds as O, odds_api
+from . import db, freeodds, odds as O, odds_api
 
 ROOT = Path(__file__).resolve().parent.parent
 # Rules a bet must pass to be RECOMMENDED (on top of the minimum edge):
@@ -262,19 +262,27 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
             if all(bets):
                 g["book"]["1X2"] = ("/".join(sorted({b[1] for b in bets})), [b[0] for b in bets], [b[1] for b in bets])
             g["updated"] = rec.get("updated") or {}
+            g["rec"] = rec  # every venue's prices and ladders: an exchange's price is checked against the others
             if rec.get("kalshi"):
                 g["kalshi"] = rec["kalshi"]
-            sb, sm = odds_api.sharp(rec["h2h"])
-            if sm and all(s in sm for s in "HDA"):
-                g["sharp"]["1X2"] = [sm[s] for s in "HDA"]
-                g.setdefault("sharp_book", {})["h2h"] = sb
+            # the sharp price: Pinnacle / Betfair, else Kalshi's and Polymarket's mid prices averaged
+            rs = [(b, v) for b, v in odds_api.refs(rec["h2h"]) if all(s in v for s in "HDA")]
+            if rs:
+                g["sharp"]["1X2"] = list(1 / np.mean([O.devig([v[s] for s in "HDA"], "shin") for _, v in rs], axis=0))
+                g.setdefault("sharp_book", {})["h2h"] = "+".join(b for b, _ in rs)
             ov, un = odds_api.best_bettable(rec["totals"], "OVER", 2.5), odds_api.best_bettable(rec["totals"], "UNDER", 2.5)
             if ov and un:
                 g["book"]["OU25"] = (f"{ov[1]}/{un[1]}", [ov[0], un[0]], [ov[1], un[1]])
-            sb, st = odds_api.sharp(rec["totals"])
-            if st and "OVER" in st and st["OVER"][0] == 2.5:
-                g["sharp"]["OU25"] = [st["OVER"][1], st["UNDER"][1]]
-                g.setdefault("sharp_book", {})["totals"] = sb
+            rs = [(b, v) for b, v in odds_api.refs(rec["totals"]) if "OVER" in v and "UNDER" in v and v["OVER"][0] == 2.5]
+            if rs:
+                po_ = float(np.mean([O.devig([v["OVER"][1], v["UNDER"][1]], "shin")[0] for _, v in rs]))
+                g["sharp"]["OU25"] = [1 / po_, 1 / (1 - po_)]
+                g.setdefault("sharp_book", {})["totals"] = "+".join(b for b, _ in rs)
+            # every place to bet, each price on its own (the best price can fail a check another venue passes)
+            g["bet1x2"] = {b: [v[s] for s in "HDA"] for b, v in rec["h2h"].items()
+                           if b in odds_api.BETTABLE and all(s in v for s in "HDA")}
+            g["betou"] = {b: [v["OVER"][1], v["UNDER"][1]] for b, v in rec["totals"].items()
+                          if b in odds_api.BETTABLE and "OVER" in v and "UNDER" in v and v["OVER"][0] == 2.5}
 
     rows, cands, price_rows, kalshi_rows = [], [], [], []
     for (h, a), g in sorted(games.items(), key=lambda kv: kv[1]["date"]):
@@ -313,6 +321,13 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
             pf = float(p[i] if market == "1X2" else (po if i == 0 else 1 - po))
             pmk = pk if market == "1X2" else pok
             pmk = None if pmk is None else float(pmk[i])
+            venue = freeodds.EXCHANGES.get(book)
+            if venue and g.get("rec"):  # an exchange's own price: checked against the OTHER venues, never itself
+                ref = freeodds.ref_probs(g["rec"], market, s, None if market == "1X2" else 2.5, venue)
+                pmk = None if ref is None else float(ref[i])
+                if ref is not None:
+                    own = list(map(float, p_model)) if market == "1X2" else [float(po_model), 1 - float(po_model)]
+                    pf = float(O.pool(own, ref, w)[i])
             mk_key = "h2h" if market == "1X2" else "totals"
             return {"market": market, "selection": s, "odds": float(price), "book": book,
                     "line": None if market == "1X2" else 2.5, "edge": O.edge(pf, price), "model_prob": pf, "p_win": pf,
@@ -320,13 +335,12 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                     "stale": _stale(upd, mk_key, book, sbk.get(mk_key), pick_rules(cfg)), "_upd": upd.get((mk_key, book))}
 
         evals = []
-        if "1X2" in g["book"] and "1X2" in g["sharp"]:
-            b = g["book"]["1X2"]
-            evals += [evaluate("1X2", s, i, b[1][i], b[2][i] if len(b) > 2 else b[0]) for i, s in enumerate("HDA")]
-        if "OU25" in g["book"] and "OU25" in g["sharp"]:
-            b = g["book"]["OU25"]
-            evals += [evaluate("OU25", s, i, b[1][i], b[2][i] if len(b) > 2 else b[0])
-                      for i, s in enumerate(["OVER", "UNDER"])]
+        if "1X2" in g["sharp"]:
+            for bk, v in (g.get("bet1x2") or {}).items():
+                evals += [evaluate("1X2", s, i, v[i], bk) for i, s in enumerate("HDA")]
+        if "OU25" in g["sharp"]:
+            for bk, v in (g.get("betou") or {}).items():
+                evals += [evaluate("OU25", s, i, v[i], bk) for i, s in enumerate(["OVER", "UNDER"])]
         best = choose_best([e for e in evals if e], "soccer", cfg)
         if best:
             row["best"] = (f"{best['market']} {best['selection']} {O.to_american(best['odds'])} "
@@ -450,13 +464,15 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
             oo = O.parse_odds(r.over_odds) if pd.notna(r.over_odds) else 1.909
             uo = O.parse_odds(r.under_odds) if pd.notna(r.under_odds) else 1.909
             mkt_tau = m.tau_from_market(r.total_line, O.devig([oo, uo], "mult")[0])
-        if lv:  # sharp book (Pinnacle) overrides the consensus anchor
-            sb, sm = odds_api.sharp(lv["spreads"])
-            if sm and "H" in sm and "A" in sm:
-                mkt_mu = m.mu_from_market(sm["H"][0], O.devig([sm["H"][1], sm["A"][1]], "mult")[0])
-            sb, st = odds_api.sharp(lv["totals"])
-            if st and "OVER" in st and "UNDER" in st:
-                mkt_tau = m.tau_from_market(st["OVER"][0], O.devig([st["OVER"][1], st["UNDER"][1]], "mult")[0])
+        if lv:  # the sharp price (Pinnacle; free: Kalshi's and Polymarket's mid prices averaged) overrides consensus
+            mus = [m.mu_from_market(v["H"][0], O.devig([v["H"][1], v["A"][1]], "mult")[0])
+                   for _, v in odds_api.refs(lv["spreads"]) if "H" in v and "A" in v]
+            if mus:
+                mkt_mu = float(np.mean(mus))
+            taus = [m.tau_from_market(v["OVER"][0], O.devig([v["OVER"][1], v["UNDER"][1]], "mult")[0])
+                    for _, v in odds_api.refs(lv["totals"]) if "OVER" in v and "UNDER" in v]
+            if taus:
+                mkt_tau = float(np.mean(taus))
             for b in odds_api.BETTABLE:
                 for s, v in lv["spreads"].get(b, {}).items():
                     offers.append(("SPREAD", s, v[0], v[1], b))
@@ -482,9 +498,9 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         # pooled with the model's own win probability at the backtest weight
         ml_ref = None
         if lv:
-            _, sh = odds_api.sharp(lv["h2h"])
-            if sh and "H" in sh and "A" in sh:
-                ml_ref = O.devig([sh["H"], sh["A"]], "shin")[0]
+            shs = [O.devig([v["H"], v["A"]], "shin")[0] for _, v in odds_api.refs(lv["h2h"]) if "H" in v and "A" in v]
+            if shs:
+                ml_ref = float(np.mean(shs))
         if ml_ref is None and pd.notna(r.home_moneyline) and pd.notna(r.away_moneyline):
             ml_ref = O.devig([O.parse_odds(r.home_moneyline), O.parse_odds(r.away_moneyline)], "shin")[0]
         pm = m.win_prob(mu)
@@ -503,6 +519,7 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         started = ko < pd.Timestamp.now(tz="UTC").tz_localize(None)
         upd = (lv or {}).get("updated") or {}
         sharp_bk = {k: odds_api.sharp(lv[k])[0] for k in ("spreads", "totals", "h2h")} if lv else {}
+        md_m, td_m = m.margin_dist(mu), m.total_dist(tau + t_adj)  # the model's own numbers (exchange price checks)
 
         def evaluate(mkt, s, line, price, book):
             if price is None or not np.isfinite(price) or price <= 1:
@@ -516,6 +533,26 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
             else:
                 f = (hw, 0.0, hl) if s == "H" else (hl, 0.0, hw)
                 k = None if ml_ref is None else ((ml_ref, 0.0, 1 - ml_ref) if s == "H" else (1 - ml_ref, 0.0, ml_ref))
+            venue = freeodds.EXCHANGES.get(book)
+            if venue and lv:  # an exchange's own price: checked against the OTHER venues at its line, never itself
+                k = None
+                ref = freeodds.ref_probs(lv, mkt, s, line, venue)
+                if ref is not None:
+                    pr = ref[0]  # home / over
+                    if mkt == "TOTAL" and k_adj:  # the forecast rain + wind part counts here too
+                        ow, _, ol = m.line_probs(m.total_dist(m.tau_from_market(line, pr) + k_adj), -line)
+                        pr = ow / max(ow + ol, 1e-9)
+                    pr = pr if s in ("H", "OVER") else 1 - pr
+                    if mkt == "SPREAD":
+                        w_, _, l_ = m.line_probs(md_m, line, 1 if s == "H" else -1)
+                    elif mkt == "TOTAL":
+                        w_, _, l_ = m.line_probs(td_m, -line) if s == "OVER" else m.line_probs(td_m, line, -1)
+                    else:
+                        w_ = pm if s == "H" else 1 - pm
+                        l_ = 1 - w_
+                    own = w_ / max(w_ + l_, 1e-9)
+                    fb = float(O.pool([own, 1 - own], [pr, 1 - pr], wt if mkt == "TOTAL" else ws)[0])
+                    f, k = (fb, 0.0, 1 - fb), (pr, 0.0, 1 - pr)
             ex = lambda t: t[0] / (t[0] + t[2]) if t[0] + t[2] > 0 else 0.0  # win chance, pushes left out
             mk_key = {"SPREAD": "spreads", "TOTAL": "totals", "ML": "h2h"}[mkt]
             return {"market": mkt, "selection": r.home_team if s == "H" else r.away_team if s == "A" else s,

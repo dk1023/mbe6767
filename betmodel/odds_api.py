@@ -20,8 +20,10 @@ SPORT_KEYS = {"NFL": "americanfootball_nfl", "EPL": "soccer_epl", "LALIGA": "soc
               "SERIEA": "soccer_italy_serie_a", "UCL": "soccer_uefa_champs_league",
               "UEL": "soccer_uefa_europa_league", "BUNDES": "soccer_germany_bundesliga", "LIGUE1": "soccer_france_ligue_one"}
 BOOKS = ["draftkings", "fanduel", "pinnacle", "betfair_ex_eu"]
-BETTABLE = ("draftkings",)                     # the sportsbooks you can bet at (add e.g. "fanduel" if you open one)
-SHARP = ("pinnacle", "betfair_ex_eu", "kalshi")  # reference prices, best first (kalshi = the free source)
+# the places you can bet: DraftKings, and Kalshi / Polymarket US at what a bet costs there (ask + taker fee)
+BETTABLE = ("draftkings", "kalshi_buy", "polymarket_buy")
+SHARP = ("pinnacle", "betfair_ex_eu", "kalshi", "polymarket")  # reference prices, best first
+REFS = ("kalshi", "polymarket")  # the free sharp prices: the two US exchanges' mid prices, averaged
 
 NFL_TEAMS = {
     "Arizona Cardinals": "ARI", "Atlanta Falcons": "ATL", "Baltimore Ravens": "BAL", "Buffalo Bills": "BUF",
@@ -117,3 +119,12 @@ def sharp(market: dict):
         if market.get(b):
             return b, market[b]
     return None, None
+
+
+def refs(market: dict) -> list:
+    """The sharp prices to use for one market, as [(book, prices)]: Pinnacle or Betfair when there (The Odds
+    API), else every US exchange mid price there is (Kalshi, Polymarket US), to be averaged."""
+    for b in ("pinnacle", "betfair_ex_eu"):
+        if market.get(b):
+            return [(b, market[b])]
+    return [(b, market[b]) for b in REFS if market.get(b)]

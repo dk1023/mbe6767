@@ -11,7 +11,8 @@ import pandas as pd
 from . import db, odds as O
 from .results import COMP_NAMES
 
-BOOK_NAMES = {"draftkings": "DraftKings", "fanduel": "FanDuel", "kalshi": "Kalshi", "pinnacle": "Pinnacle",
+BOOK_NAMES = {"draftkings": "DraftKings", "kalshi_buy": "Kalshi", "polymarket_buy": "Polymarket",
+              "fanduel": "FanDuel", "kalshi": "Kalshi", "polymarket": "Polymarket", "pinnacle": "Pinnacle",
               "manual": "logged by you"}
 
 

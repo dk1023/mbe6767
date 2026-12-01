@@ -340,7 +340,8 @@ def advice_view(min_edge: dict | None = None):
     return tags.div(tags.h6("Minimum edge by market: what the evidence says so far"), tags.div(tags.table(
         tags.thead(tags.tr(*[tags.th(h) for h in ("Market", "Your minimum", "Prices at 3%+ · vs close", "Evidence points to")])),
         tags.tbody(*body), class_="bk"), class_="sect"),
-        tags.div(f"For each market, the smallest edge whose DraftKings prices beat Kalshi's closing price by "
+        tags.div(f"For each market, the smallest edge whose prices at your books (DraftKings, Kalshi, Polymarket) "
+                 f"beat Kalshi's closing price by "
                  f"{ADVICE_CLV:.0%} or more on average, over {ADVICE_MIN_N}+ graded prices. Advice only: your minimum "
                  "edge stays what you set (settings.json, min_edge). Expect 'not enough yet' for a few weeks.",
                  class_="note"), class_="hcard")
@@ -352,7 +353,7 @@ def text_report() -> str:
         return "Price log is empty: each Run model adds every book's prices."
     g = graded(d)
     lines = [f"{len(d):,} prices logged from {d['snap_at'].nunique()} run(s); "
-             f"{len(g):,} distinct DraftKings prices graded against the closing line."]
+             f"{len(g):,} distinct prices at your books graded against the closing line."]
     for by, title in (("edge_mkt", "By edge against the sharp books (price only)"), ("market", "By market"),
                       ("hrs", "By time before kickoff")):
         t = table(g, by)
@@ -378,7 +379,8 @@ def view():
     prop_card = tags.div(prop_card, advice) if advice is not None else prop_card
     head = tags.h5("Price log: which edges beat the closing line", style="margin-top:26px")
     intro = tags.div("Every run saves every book's price with the edge the model saw. Once a game kicks off, each "
-                     "DraftKings price is checked against Kalshi's last price before kickoff (the sharp close; "
+                     "price at DraftKings, Kalshi or Polymarket (fee included) is checked against Kalshi's last price "
+                     "before kickoff (the sharp close; "
                      "otherwise the free closing line once the game is final). Average CLV above 0 for an edge size "
                      "means prices like that beat the market, which is what to set the minimum edge from.",
                      class_="note")
@@ -387,7 +389,7 @@ def view():
                         prop_card)
     g = graded(d)
     stat = tags.div(f"{len(d):,} prices logged from {d['snap_at'].nunique()} run(s) · "
-                    f"{len(g):,} DraftKings prices graded so far", class_="pagehint", style="margin-top:8px")
+                    f"{len(g):,} prices at your books graded so far", class_="pagehint", style="margin-top:8px")
     if g.empty:
         return tags.div(head, intro, stat, tags.div(
             "Nothing graded yet. Prices are graded against Kalshi's closing price on the first free update or run "

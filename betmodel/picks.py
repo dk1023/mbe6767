@@ -454,7 +454,8 @@ def report(last: int = 15) -> str:
                 "avg CLV %": f"{g.loc[pct_mk, 'clv'].mean():+.1%}" if g.loc[pct_mk, "clv"].notna().any() else "",
                 "avg CLV pts": f"{g.loc[~pct_mk, 'clv'].mean():+.2f}" if g.loc[~pct_mk, "clv"].notna().any() else "",
                 "beat close": f"{(g['clv'].dropna() > 0).mean():.0%}" if g["clv"].notna().any() else ""})
-        s = s.assign(prices=np.where(s["book"].fillna("").str.contains("draftkings|fanduel"), "DK/FD", s["book"].fillna("")))
+        venue = {"draftkings": "DK", "fanduel": "DK/FD", "kalshi_buy": "Kalshi", "polymarket_buy": "Polymarket"}
+        s = s.assign(prices=s["book"].fillna("").map(lambda b: venue.get(b, b)))
         parts = {k: summ(g) for k, g in s.groupby(["sport", "market", "prices"])}
         parts[("ALL", "", "")] = summ(s)
         tbl = pd.DataFrame(parts).T

@@ -128,7 +128,7 @@ Both buttons are free: odds come from DraftKings (via ESPN) and Kalshi, with no 
 
 | | **Update scores (free)** | **Run model (free)** |
 |---|---|---|
-| Data used | ESPN only | DraftKings via ESPN + Kalshi + FotMob + FPL + nflverse + football-data |
+| Data used | ESPN only | DraftKings via ESPN + Kalshi + Polymarket US + FotMob + FPL + nflverse + football-data |
 | API credits | **0** | **0** |
 | Time | a few seconds | 30–60 seconds |
 | Does | live/final scores, grades your picks, compares each finished game with what the model and the books expected, refreshes the phone page | re-prices every game, finds new bets, saves new predictions |
@@ -258,7 +258,8 @@ API's error message and carries on without it.
 | NFL schedule, scores, closing lines, starting QBs | nflverse | 3 h |
 | NFL official injury reports + snap counts | nflverse | 3 h |
 | **DraftKings prices** (NFL moneyline / spread / total; soccer result and main goal total) | ESPN public scoreboards (DraftKings is ESPN's odds provider) | 3 min |
-| **Sharp prices** (in place of Pinnacle): game winner, spread and total markets, used only when the bid/ask gap is 4 cents or less | Kalshi public market data (official API, no key); in spot checks within ~1–2 points of Pinnacle's no-vig prices | 3 min |
+| **Sharp prices** (in place of Pinnacle): game winner, spread and total markets, used only when the bid/ask gap is 4 cents or less; also the prices to bet at Kalshi (ask + fee) | Kalshi public market data (official API, no key); in spot checks within ~1–2 points of Pinnacle's no-vig prices | 3 min |
+| **Polymarket US prices**: NFL winner / spread / total ladders, soccer result and 2.5-goal total (EPL, La Liga, Serie A, UCL; no Europa League yet); averaged with Kalshi's for the sharp price, and the prices to bet there (ask + fee) | Polymarket US public market data (gateway.polymarket.us, official API, no key) | 3 min |
 | **DraftKings NFL player props** (over/unders and X+ milestones: passing, rushing, receiving, receptions, attempts, completions, interceptions, touchdowns) | DraftKings' public sportsbook feed (the JSON its own website reads; no account). It refuses GitHub's servers, so the PC sends these every 20 minutes | each run (GitHub: from the PC, 30 min at most) |
 | **Kalshi NFL player props** (the same players' X+ ladders) | Kalshi public market data | each run |
 | Player box scores (grading props) | ESPN public game summaries | after the game |
@@ -329,8 +330,8 @@ Log a bet you actually placed:
 
 ## When it recommends a pick
 
-Only DraftKings prices are considered (your sportsbook; to add another, put it in `odds_api.BETTABLE`).
-A bet is RECOMMENDED only when a DraftKings price passes all of these (rules in
+Prices at the three places you bet are considered (`odds_api.BETTABLE`): DraftKings, Kalshi and
+Polymarket US. A bet is RECOMMENDED only when one of those prices passes all of these (rules in
 `slate.PICK_RULES`; override any of them with a `"pick_rules"` entry in config.json):
 
 1. **Price, not opinion.** It beats the sharp books' no-vig price by the minimum edge (NFL 3%, soccer 2%)
@@ -350,6 +351,30 @@ A bet is RECOMMENDED only when a DraftKings price passes all of these (rules in
 Stakes use the smaller of the blended and sharp-only chances. Games that don't pass still show a LEAN
 (with the reason it wasn't recommended) or a LEAST-BAD bet; those aren't expected to profit. Expect few
 or no picks on many days; that's by design.
+
+### Kalshi and Polymarket US as places to bet
+
+- **The sharp price** is now Kalshi's and Polymarket US's mid prices averaged, each used only when its bid/ask
+  gap is 4 cents or less. On NFL and Premier League games the two usually agree within about a point.
+- **An exchange's price to bet** is what a bet really costs there: the ask (or 1 − bid for the other side) plus
+  the taker fee, turned into decimal odds so it compares straight with DraftKings.
+  - Kalshi charges 0.07 × contracts × price × (1 − price), rounded up to the cent per order.
+  - Polymarket US charges 0.11 × contracts × price × (1 − price) on the app below $10,000 of 30-day taker
+    volume. The rate is 0.10, 0.09 or 0.0695 at higher volume, and 0.0695 in an account's first 7 days
+    ([docs.polymarket.us/fees](https://docs.polymarket.us/fees)).
+  - A different rate goes in settings.json, for example `"fees": {"polymarket": 0.0695}` in your first week.
+- **Checked against the other venues, never itself.** After the fee, an exchange's price can never beat its own
+  mid price. So a Kalshi price is checked against Polymarket's mid price and DraftKings' no-vig price at the
+  same line, and a Polymarket price against Kalshi's and DraftKings'. At least one other exchange must price
+  that line. All the rules above then apply as usual, with the model blended in at the same weight.
+- **What to expect.** On the first live run (Dec 1 2026), exchange prices after fees averaged 5–8% below the
+  other venues' price. The best was −0.6%, a heavy favourite's moneyline, where the fee is smallest. So
+  exchange bets will be rare: they appear when one exchange lags the other. Every exchange price goes into the
+  price log, graded against Kalshi's close like DraftKings', so the evidence will show whether they pay.
+- **On the bet card**, an exchange bet shows the most to pay per contract, for example "buy at 48¢ or less",
+  since exchanges show prices, not odds.
+- **Not yet covered:** player props at the exchanges. Kalshi's own prop prices can't pass the check against
+  Kalshi, and Polymarket's props aren't read yet.
 
 ### Player props (NFL)
 
