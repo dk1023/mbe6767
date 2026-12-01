@@ -106,7 +106,8 @@ def _quote(m: dict | None):
 
 
 def events(comp: str, days: int = 9) -> list[dict]:
-    """A league's games starting from 4 hours ago to `days` ahead, with their headline markets (cached 3 min)."""
+    """A league's games starting from 10 minutes ago to `days` ahead, with their headline markets (cached 3 min).
+    Games under way are left out: their markets trade live, and only pre-game prices are wanted."""
     sid = SERIES.get(comp)
     if sid is None:
         return []
@@ -116,7 +117,7 @@ def events(comp: str, days: int = 9) -> list[dict]:
         return hit
     now = pd.Timestamp.now(tz="UTC")
     fmt = "%Y-%m-%dT%H:%M:%SZ"
-    lo, hi = (now - pd.Timedelta(hours=4)).strftime(fmt), (now + pd.Timedelta(days=days)).strftime(fmt)
+    lo, hi = (now - pd.Timedelta(minutes=10)).strftime(fmt), (now + pd.Timedelta(days=days)).strftime(fmt)
     out, off = [], 0
     for _ in range(10):
         js = _get(f"/events?seriesId={sid}&closed=false&limit=100&offset={off}&startTimeMin={lo}&startTimeMax={hi}")
@@ -183,7 +184,7 @@ def nfl(days: int = 9) -> dict:
                     return NFL_TEAMS[t["name"]]
             return NFL_CODES.get(ab.upper(), ab.upper())
         ml = next((m for m in e["markets"] if m.get("type") == "football_team_full_game_winner"), None)
-        games[sl] = {"home": code(h_ab), "away": code(a_ab), "h_ab": h_ab, "date": _start(e), "ml": ml}
+        games[sl] = {"home": code(h_ab), "away": code(a_ab), "h_ab": h_ab, "a_ab": a_ab, "date": _start(e), "ml": ml}
     slugs = []
     for sl in games:
         slugs += [f"asc-{sl}-{s}-{n}pt5" for n in SPREAD_N for s in ("neg", "pos")]
@@ -192,7 +193,8 @@ def nfl(days: int = 9) -> dict:
     ov = fee_override()
     out = {}
     for sl, g in games.items():
-        rec = {"date": g["date"], "h2h": {}, "spreads": {}, "totals": {}, "ladder": {"polymarket": {}}}
+        rec = {"date": g["date"], "h2h": {}, "spreads": {}, "totals": {}, "ladder": {"polymarket": {}},
+               "pm": {"event": sl, "h_ab": g["h_ab"], "a_ab": g["a_ab"]}}
         lad = rec["ladder"]["polymarket"]
         m = g["ml"]
         q = _quote(m)
@@ -274,12 +276,13 @@ def soccer(comp: str, resolve, days: int = 9) -> dict:
         win = {str(m.get("slug") or "").rsplit("-", 1)[-1]: m for m in e["markets"]
                if m.get("type") == "soccer_team_full_time_winner"}
         games[sl] = {"home": h, "away": a, "date": _start(e), "H": win.get(h_ab), "D": win.get("draw"),
-                     "A": win.get(a_ab)}
+                     "A": win.get(a_ab), "h_ab": h_ab, "a_ab": a_ab}
     ms = by_slug([f"tsc-{sl}-2pt5" for sl in games]) if games else {}
     ov = fee_override()
     out = {}
     for sl, g in games.items():
-        rec = {"date": g["date"], "h2h": {}, "spreads": {}, "totals": {}, "ladder": {"polymarket": {}}}
+        rec = {"date": g["date"], "h2h": {}, "spreads": {}, "totals": {}, "ladder": {"polymarket": {}},
+               "pm": {"event": sl, "h_ab": g["h_ab"], "a_ab": g["a_ab"]}}
         lad = rec["ladder"]["polymarket"]
         qs = {s: _quote(g[s]) for s in "HDA"}
         if all(qs.values()):
@@ -299,6 +302,140 @@ def soccer(comp: str, resolve, days: int = 9) -> dict:
         if rec["h2h"] or rec["totals"]:
             out[(g["home"], g["away"])] = rec
     return out
+
+
+# ------------------------------------------------------------------------------------------------ closing prices
+def close_mid(slug: str, kickoff) -> float | None:
+    """A market's last mid price (its Yes side) before kickoff, from its price history, when the quote then was
+    tight (freeodds.CLOSE_GAP); None if unknown. Cached for good once fetched (call only after kickoff)."""
+    from .freeodds import CLOSE_GAP
+    ko = pd.Timestamp(kickoff)
+    ko = ko.tz_localize("UTC") if ko.tzinfo is None else ko
+    end = int(ko.timestamp())
+    if end > time.time():
+        return None  # not kicked off yet: no closing price (and nothing remembered)
+    key = f"pmus:close:{slug}:{end}"
+    hit = db.cache_get(key, 24 * 365)
+    if hit is not None:
+        return hit.get("p")
+    p = None
+    try:
+        js = _get(f"/price-history?symbol={slug}&timestamp.startTimestamp={end - 7200}"
+                  f"&timestamp.endTimestamp={end - 30}&fidelity=1")
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            return None  # not cached: tried again next time
+        js = {}  # no such market (that line isn't listed): remembered as unknown
+    except Exception:
+        return None
+    for pt in reversed(js.get("history") or []):
+        try:
+            if int(pt.get("timestamp") or 0) >= end:
+                continue
+            a, b = float(pt["longPrice"]), 1 - float(pt["shortPrice"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if 0 < b <= a < 1 and a - b <= CLOSE_GAP + 1e-9:
+            p = (a + b) / 2
+            break
+    db.cache_put(key, {"p": p})
+    return p
+
+
+def long_team(slug: str) -> str | None:
+    """The team abbreviation on a market's Yes (long) side, e.g. the moneyline's first team (cached 30 days)."""
+    key = f"pmus:long:{slug}"
+    hit = db.cache_get(key, 24 * 30)
+    if hit is not None:
+        return hit.get("t")
+    try:
+        ms = _get(f"/markets?limit=5&slug={slug}").get("markets") or []
+    except Exception:
+        return None
+    t = _slim(ms[0]).get("long_team") if ms else None
+    db.cache_put(key, {"t": t})
+    return t
+
+
+# ------------------------------------------------------------------------------------------------ NFL player props
+# Polymarket's player props are 'X+' ladders like Kalshi's ('Will Jalen Coker record 40+ receiving yards?'), one
+# market per step. Their quotes tighten on game day (a game 3 days out was still 30+ cents wide), so only games
+# starting within PROP_HOURS are read. One events request per few games brings only these markets.
+PROP_TYPES = {"pass_yds": "football_player_passing_yards", "pass_tds": "football_player_passing_touchdowns",
+              "pass_cmp": "football_player_passing_completions", "pass_att": "football_player_passing_attempts",
+              "pass_int": "football_player_interceptions_thrown", "rush_yds": "football_player_rushing_yards",
+              "rush_att": "football_player_rushing_attempts", "rec_yds": "football_player_receiving_yards",
+              "rec": "football_player_receptions", "rr_yds": "football_player_scrimmage_yards",
+              "td": "football_player_touchdowns"}
+PROP_HOURS = 36
+_PROP_MEM: dict = {}  # this run's prop ladders, in memory only (big, and they change by the minute)
+
+
+def prop_ladders(hours: float = PROP_HOURS) -> tuple[dict, list[str]]:
+    """{(home, away, stat, player name): {'series': 'polymarket', 'team', 'name', 'kickoff', 'steps': {k: (bid, ask,
+    slug)}, 'fee'}} for the open NFL player props on games starting within `hours`: the shape of
+    props.kalshi_ladders() (k = 'at least k'; names not yet normalised). Cached 3 minutes in memory."""
+    from .odds_api import NFL_TEAMS
+    hit = _PROP_MEM.get(hours)
+    if hit and time.time() - hit[0] < CACHE_H * 3600:
+        return hit[1], []
+    now = pd.Timestamp.now(tz="UTC")
+    fmt = "%Y-%m-%dT%H:%M:%SZ"
+    # games not yet started only: Polymarket keeps props trading during the game, and those live prices aren't
+    # what the pre-game checks are for
+    lo, hi = (now + pd.Timedelta(minutes=2)).strftime(fmt), (now + pd.Timedelta(hours=hours)).strftime(fmt)
+    types = "".join(f"&sportsMarketTypes={t}" for t in PROP_TYPES.values())
+    stat_of = {v: k for k, v in PROP_TYPES.items()}
+    ov = fee_override()
+    out, errs, off = {}, [], 0
+    for _ in range(12):
+        try:
+            js = _get(f"/events?seriesId={SERIES['NFL']}&closed=false&limit=4&offset={off}&startTimeMin={lo}"
+                      f"&startTimeMax={hi}{types}")
+        except Exception as e:
+            errs.append(f"Polymarket props: {type(e).__name__}: {e}")
+            break
+        evs = js.get("events") or []
+        for e in evs:
+            bits = str(e.get("slug") or "").split("-")  # nfl-car-tb-2026-11-30: the away team first
+            if len(bits) < 6 or bits[0] != "nfl":
+                continue
+            by_id = {t.get("id"): t for t in e.get("teams") or []}
+
+            def code(t):
+                if not t:
+                    return None
+                if t.get("name") in NFL_TEAMS:
+                    return NFL_TEAMS[t["name"]]
+                ab = str(t.get("abbreviation") or "").upper()
+                return NFL_CODES.get(ab, ab) or None
+            ab_team = {str(t.get("abbreviation") or "").lower(): t for t in by_id.values()}
+            away, home = code(ab_team.get(bits[1])), code(ab_team.get(bits[2]))
+            if not home or not away:
+                continue
+            ko = _start({"start": e.get("startTime") or e.get("startDate")})
+            for m in e.get("markets") or []:
+                stat = stat_of.get(m.get("sportsMarketType"))
+                md = m.get("metadata") or {}
+                name = md.get("playerName")
+                try:
+                    k = int(round(float(m.get("line"))))
+                    b = float((m.get("bestBidQuote") or {}).get("value"))
+                    a = float((m.get("bestAskQuote") or {}).get("value"))
+                except (TypeError, ValueError):
+                    continue
+                if stat is None or not name or k < 1:
+                    continue
+                tid = md.get("teamId") or next((s.get("teamId") for s in m.get("marketSides") or [] if s.get("long")), None)
+                rec = out.setdefault((home, away, stat, name), {"series": "polymarket", "team": code(by_id.get(tid)),
+                                                               "name": name, "kickoff": ko, "steps": {},
+                                                               "fee": fee_coef({"fee": m.get("feeCoefficient")}, ov)})
+                rec["steps"][k] = (b, a, m.get("slug"))
+        if len(evs) < 4:
+            break
+        off += 4
+    _PROP_MEM[hours] = (time.time(), out)
+    return out, errs
 
 
 def warm(comps: list[str]) -> None:

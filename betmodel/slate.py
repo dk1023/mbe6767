@@ -158,10 +158,11 @@ def _hrs_to(kickoff) -> float | None:
     return round((k - pd.Timestamp.now(tz="UTC").tz_localize(None)).total_seconds() / 3600, 2)
 
 
-def _log_prices(rows: list[dict], kalshi_rows: list[dict] | None = None) -> None:
+def _log_prices(rows: list[dict], kalshi_rows: list[dict] | None = None, pm_rows: list[dict] | None = None) -> None:
     try:  # the log must never break a run
         db.save_odds(rows)
         db.save_kalshi_games(kalshi_rows or [])
+        db.save_pm_games(pm_rows or [])
     except Exception as e:
         print(f"  ! price log: {e}")
 
@@ -265,6 +266,8 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
             g["rec"] = rec  # every venue's prices and ladders: an exchange's price is checked against the others
             if rec.get("kalshi"):
                 g["kalshi"] = rec["kalshi"]
+            if rec.get("pm"):
+                g["pm"] = rec["pm"]
             # the sharp price: Pinnacle / Betfair, else Kalshi's and Polymarket's mid prices averaged
             rs = [(b, v) for b, v in odds_api.refs(rec["h2h"]) if all(s in v for s in "HDA")]
             if rs:
@@ -284,7 +287,7 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
             g["betou"] = {b: [v["OVER"][1], v["UNDER"][1]] for b, v in rec["totals"].items()
                           if b in odds_api.BETTABLE and "OVER" in v and "UNDER" in v and v["OVER"][0] == 2.5}
 
-    rows, cands, price_rows, kalshi_rows = [], [], [], []
+    rows, cands, price_rows, kalshi_rows, pm_rows = [], [], [], [], []
     for (h, a), g in sorted(games.items(), key=lambda kv: kv[1]["date"]):
         mh, ma, why = av.multipliers(h, a) if av else (1.0, 1.0, [])
         lu_adj = None
@@ -354,6 +357,9 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
         if g.get("kalshi") and ko is not None and pd.notna(ko):  # which Kalshi markets this game is
             kalshi_rows.append({"sport": "soccer", "game_date": g["date"].strftime("%Y-%m-%d"), "home": h, "away": a,
                                 "kickoff": str(pd.Timestamp(ko)), **g["kalshi"]})
+        if g.get("pm") and ko is not None and pd.notna(ko):  # ...and which Polymarket event
+            pm_rows.append({"sport": "soccer", "game_date": g["date"].strftime("%Y-%m-%d"), "home": h, "away": a,
+                            "kickoff": str(pd.Timestamp(ko)), **g["pm"]})
         if ko is None or pd.isna(ko) or pd.Timestamp(ko) > now_utc:  # price log: every book's pre-game prices
             hrs = _hrs_to(ko)
             allo = ([("1X2", s, i, v[i], bk) for bk, v in (g.get("books1x2") or {}).items() for i, s in enumerate("HDA")] +
@@ -392,7 +398,7 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                 "best": best,
                 "pick": bool(best and not best.get("block")),
             })
-    _log_prices(price_rows, kalshi_rows)
+    _log_prices(price_rows, kalshi_rows, pm_rows)
     return pd.DataFrame(rows), cands
 
 
@@ -425,7 +431,7 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
     except Exception as e:
         print(f"  ! live odds NFL: {e}")
         live = {}
-    rows, cands, price_rows, kalshi_rows = [], [], [], []
+    rows, cands, price_rows, kalshi_rows, pm_rows = [], [], [], [], []
     from . import weather
     for r in games.itertuples():
         try:  # nflverse kickoff times are US Eastern
@@ -444,6 +450,13 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         sit = situations.features(SimpleNamespace(**{**r._asdict(), "wind": wind, "temp": temp, "precip": precip,
                                                      "snow": snow}))
         parts = situations.totals_parts(sit) if pd.isna(r.result) else {}
+        t_wx_all = float(sum(v for k, v in parts.items() if k in situations.BET_FACTORS))  # rain + wind, any lead
+        # the weather parts count only from a forecast made within weather_hours of kickoff: forecasts made a day
+        # or more before didn't hold up (situations.BET_FACTORS), and a rain forecast days out is mostly noise
+        h_wx = _hrs_to(ko)
+        wx_counted = not (h_wx is not None and h_wx > float(pick_rules(cfg).get("weather_hours") or 1e9))
+        if not wx_counted:
+            parts = {k: v for k, v in parts.items() if k not in situations.WX_FACTORS}
         t_adj = float(sum(parts.values()))
         t_bet = float(sum(v for k, v in parts.items() if k in situations.BET_FACTORS))  # rain + wind only
         ih, ia = m.game_injuries(r, "home"), m.game_injuries(r, "away")
@@ -566,6 +579,9 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         if lv and lv.get("kalshi"):  # which Kalshi markets this game is (for its closing prices)
             kalshi_rows.append({"sport": "nfl", "game_date": str(r.gameday)[:10], "home": r.home_team,
                                 "away": r.away_team, "kickoff": str(ko), **lv["kalshi"]})
+        if lv and lv.get("pm"):  # ...and which Polymarket event
+            pm_rows.append({"sport": "nfl", "game_date": str(r.gameday)[:10], "home": r.home_team,
+                            "away": r.away_team, "kickoff": str(ko), **lv["pm"]})
         if lv and not started and pd.isna(r.result):  # price log: every book's pre-game prices
             hrs = _hrs_to(ko)
             for b in set(lv["spreads"]) | set(lv["totals"]) | set(lv["h2h"]):
@@ -612,11 +628,12 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
                                       "turf": bool(sit.get("turf")), "pts": 2 * m.weather_points(roof, wind)}
             details[-1]["tau_adj"] = float(t_adj)
             details[-1]["tau_bet"] = float(k_adj)  # the part that counted in the price check (0 = none)
-            details[-1]["tau_wx"] = float(t_bet)   # rain + wind part, counted or not
+            details[-1]["tau_wx"] = float(t_wx_all)  # rain + wind part from the forecast, counted or not
+            details[-1]["wx_counted"] = bool(wx_counted)  # False: too far from kickoff for the forecast to count
             details[-1]["wx_hours"] = None if pr.get("weather_hours") is None else float(pr["weather_hours"])
             details[-1]["wx_min"] = max(wx_min, 0.5) if pr.get("weather_edges") else None
             add_view_probs(m, details[-1])
-    _log_prices(price_rows, kalshi_rows)
+    _log_prices(price_rows, kalshi_rows, pm_rows)
     return pd.DataFrame(rows), cands, (season, wk)
 
 

@@ -151,7 +151,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
             notes.append(f"Price log: graded {n_graded:,} logged prices against the closing line")
         n_k = pricelog.grade_kalshi()
         if n_k:
-            notes.append(f"Graded {n_k:,} prices and bets against Kalshi's closing price")
+            notes.append(f"Graded {n_k:,} prices and bets against the exchanges' closing prices (Kalshi, Polymarket)")
         from . import props
         n_p = props.grade_kalshi()
         if n_p:

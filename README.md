@@ -306,8 +306,9 @@ Everything is cached under `data/`. The local SQLite database is `data/betmodel.
 **The Pick tracker shows only the bets that cleared your edge**: recommended bets (and any you log yourself).
 Same view in the PC app and on the phone page:
 
-- **Record, profit, ROI**, and **how many beat the closing price** (CLV: your price against Kalshi's last
-  price before kickoff, or the books' closing line when Kalshi had none). This is the number to watch. Over a
+- **Record, profit, ROI**, and **how many beat the closing price** (CLV: your price against the exchanges'
+  last prices before kickoff, Kalshi's and Polymarket's averaged, or the books' closing line when neither had
+  one). This is the number to watch. Over a
   few dozen bets, wins and losses are mostly luck, but prices that keep beating the close mean a real edge.
 - **Open bets**: what's riding now, the stake, the edge, and the price to take it at (or better).
 - **Settled**: every graded bet, newest first (on a phone, one card per bet).
@@ -370,11 +371,11 @@ or no picks on many days; that's by design.
 - **What to expect.** On the first live run (Dec 1 2026), exchange prices after fees averaged 5–8% below the
   other venues' price. The best was −0.6%, a heavy favourite's moneyline, where the fee is smallest. So
   exchange bets will be rare: they appear when one exchange lags the other. Every exchange price goes into the
-  price log, graded against Kalshi's close like DraftKings', so the evidence will show whether they pay.
+  price log, graded against the exchanges' close like DraftKings', so the evidence will show whether they pay.
 - **On the bet card**, an exchange bet shows the most to pay per contract, for example "buy at 48¢ or less",
   since exchanges show prices, not odds.
-- **Not yet covered:** player props at the exchanges. Kalshi's own prop prices can't pass the check against
-  Kalshi, and Polymarket's props aren't read yet.
+- **Player props** at Polymarket are covered in the next section. Kalshi's own prop prices can't pass the
+  check against Kalshi, so Kalshi isn't a place to bet props.
 
 ### Player props (NFL)
 
@@ -414,6 +415,33 @@ game is final (a player who didn't play is void) and checked against Kalshi's la
 (CLV). They count in the Pick tracker's record, with their own "Player props" tile. Every prop price
 within 5% of Kalshi's is logged with its edge, so which prop edges beat Kalshi's close can be checked later.
 Turn props off with `"props": false` in config.json.
+
+**Polymarket's props.** Polymarket US lists the same "X+" ladders as Kalshi for passing, rushing, receiving and
+scrimmage yards, receptions, attempts, completions, interceptions and touchdowns. Its quotes tighten on game
+day: on Nov 30, 93 of 94 receiving-yard steps were a cent or two wide hours before kickoff, while a game 3 days
+out was still 30+ cents wide. So games starting within 36 hours are read, and games already under way are
+left out, because Polymarket keeps trading props during the game. They're used two ways:
+
+- **A second check on DraftKings' props.** When Polymarket prices the same player and number, a DraftKings price
+  must also beat Polymarket's chance for it, with its over bias taken out. So the edge holds against both
+  exchanges. The page says "Polymarket prices it at X%" when that check is what stopped a bet.
+- **A place to bet props.** Each tight Polymarket step is a bet: Yes for the over, No for the under, at the ask
+  or 1 − bid plus its fee. It's checked against Kalshi's ladder with all the rules above, never against
+  Polymarket's own price. Polymarket answers GitHub's servers, so these can be found with your PC off.
+
+**Polymarket's over bias, tested.** 5,305 settled Polymarket NFL props from 96 games (Sept–Nov 2026), each at
+its last tight price before kickoff:
+- **Overall, about calibrated.** Across 25–75% prices, overs came in 0.4 points less often than priced, which
+  is within the noise (s.e. 0.9).
+- **It drifts like Kalshi's, but less.** +0.9 points in September, +0.1 in October, −1.4 in November.
+- **Kalshi's correction works on it.** On November games it never saw, Kalshi's correction made Polymarket's
+  prices more accurate (log-loss 0.5168 → 0.5160) and cut the miss to +0.3 points. A correction fitted on
+  Polymarket's own September–October did worse (0.5172), because those months had no bias.
+
+So Polymarket's prices get Kalshi's correction too.
+
+Grading is the same as for DraftKings props. Polymarket settles a player who doesn't play at his last
+pre-game price, which is about a refund, so it's graded void.
 
 **DraftKings and GitHub.** DraftKings' prop feed answers your PC but turns GitHub's servers away (403). So
 your PC sends DraftKings' prop prices to GitHub every 20 minutes while you're signed in (the *props sender*,
@@ -479,11 +507,13 @@ vs role players, night and primetime games, home teams, favourites and underdogs
 one way in the first half of the season and the other way in the second, so none is used.
 
 **Price log.** Every run saves every book's pre-game price with the edge the model saw (about 300 prices
-a run). **Kalshi closing prices:** on the first run or free score update after kickoff, each logged
-DraftKings price, and each of your bets (recommended, leans, least-bad), is graded against Kalshi's last
-price before kickoff: expected profit per $1 at that sharp closing price, including the push chance on
-whole-number lines. This covers every competition, the Champions and Europa League included, and shows as
-"CLV Kalshi" in the Pick tracker. Games Kalshi doesn't list fall back to the free closing lines: when games
+a run). **Exchange closing prices:** on the first run or free score update after kickoff, each logged price at
+your books, and each of your bets (recommended, leans, least-bad), is graded against the exchanges' last prices
+before kickoff: Kalshi's and Polymarket US's, averaged where both price the bet (since Dec 1 2026; Kalshi's alone
+before). That's the expected profit per $1 at that sharp closing price, including the push chance on
+whole-number lines (read from the half-point steps either side). On the first game graded this way the two
+closes agreed within 0.3 points. This covers every competition, the Champions and Europa League included, and
+shows as "CLV Kalshi" in the Pick tracker. Games neither lists fall back to the free closing lines: when games
 are final, each DraftKings price is graded against the closing price
 (free: nflverse for NFL the morning after, football-data.co.uk for the domestic soccer leagues about
 twice a week; Champions/Europa League have no free closing odds). The Pick tracker shows average CLV by
@@ -554,8 +584,11 @@ What that says: the adjustment still makes the predicted total better, so it sta
 market has caught up on wind and light rain (in 2024-26 the wind coefficient on its own is about zero), and
 only big moves (heavy rain, or rain plus strong wind) still beat the close. Day-ahead forecasts don't. So:
 
-- The full adjustment (rain, wind, turf) always moves the prediction and the over/under chances, so weather
-  can veto a bet (an over in a storm), at any time.
+- The full adjustment (rain, wind, turf) moves the prediction and the over/under chances, so weather can veto a
+  bet (an over in a storm). Its rain and wind parts count only from a forecast made within 6 hours of kickoff
+  (`weather_hours`), the lead time where forecasts held up. Further out, the game page shows what they would
+  add without counting them. Before Dec 1 2026 they counted at any lead time, and a 6-day-old Chicago rain
+  forecast took 8 points off a total.
 - It can make a total the game's one recommended bet, staked like any other, when the rain + wind part moves
   the total 2+ points (`weather_min_pts`) within 6 hours of kickoff (`weather_hours`). Then that part is
   added to the sharp total in the price check (pick rule `weather_edges`, on).

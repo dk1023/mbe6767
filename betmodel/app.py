@@ -408,7 +408,7 @@ def _weather_note(d, b) -> str:
                 "beat the closing total 67% of the time in 2022-26 (63% in 2024-26)." if (kb < 0) == under else
                 f" Rain and wind ({kb:+.1f}) work against this bet; the price is good enough anyway.")
     elif mn and abs(kw) >= mn and d.get("wx_hours") and not _kicked(d):
-        out += (f" Rain and wind ({kw:+.1f}) start counting toward the bet {d['wx_hours']:.0f} hours before kickoff, "
+        out += (f" Rain and wind ({kw:+.1f}) start counting {d['wx_hours']:.0f} hours before kickoff, "
                 "when the forecast is reliable; check back then.")
     return out
 
@@ -723,16 +723,20 @@ def weather_line(d):
         snow = ", snow" if (w.get("snow") or 0) > 0.1 else ""
         txt = f"Weather at kickoff: wind {w['wind']:.0f} mph{t}{r_txt}{snow}."
     adj = d.get("tau_adj")
+    counted = d.get("wx_counted", True)  # False: the forecast is too far out for its rain and wind to count yet
     if adj is not None and abs(adj) >= 0.05:
-        why = [x for x, on in (("rain", (w.get("precip") or 0) >= 0.05), ("wind", (w.get("wind") or 0) > 7),
-                                ("turf", w.get("turf"))) if on]
+        why = [x for x, on in (("rain", counted and (w.get("precip") or 0) >= 0.05),
+                                ("wind", counted and (w.get("wind") or 0) > 7), ("turf", w.get("turf"))) if on]
         txt += (f" Total {adj:+.1f} pts for {', '.join(why) or 'conditions'}: the closing total has under-priced "
                 "these since 2014.")
         kw, mn = d.get("tau_wx") or 0.0, d.get("wx_min")
         if d.get("tau_bet"):
             txt += " Rain and wind count toward the bet."
-        elif mn and abs(kw) >= mn and d.get("wx_hours") and not _kicked(d):
+        elif counted and mn and abs(kw) >= mn and d.get("wx_hours") and not _kicked(d):
             txt += f" Rain and wind ({kw:+.1f}) count toward the bet from {d['wx_hours']:.0f} h before kickoff."
+    if not counted and abs(d.get("tau_wx") or 0.0) >= 0.5 and d.get("wx_hours") and not _kicked(d):
+        txt += (f" The forecast's rain and wind ({d['tau_wx']:+.1f} pts on the total) count from "
+                f"{d['wx_hours']:.0f} h before kickoff, when forecasts have held up; further out they haven't.")
     return ui.div(txt, class_="sub")
 
 
@@ -960,13 +964,16 @@ def _board_row(x, bets, checks):
         sims = f"over in {x['p_over']:.0%} of sims"
     tag = (ui.span(f"BET {s['side']}", class_="kchip rec") if key in bets else
            ui.span(f"CHECK {amer(checks[key]['need'])}", class_="kchip lean") if key in checks else None)
+    pv = x.get("poly")
+    poly = "" if pv is None else f" · Poly {(pv if s['side'] in ('OVER', 'YES') else 1 - pv):.0%}"
     return ui.tags.tr(
         ui.tags.td(_stat_label(x) + ("" if x["stat"] == "td" else f" {x['line']:g}"), ui.tags.small(_mid_avg(x))),
         ui.tags.td(*dk_txt, style="white-space:nowrap"),
         ui.tags.td(ui.span(s["side"], class_="kchip lean"), ui.tags.b(f" {s['chance']:.0%} "), tag,
                    ui.tags.small(f"fair {amer(1 / max(s['chance'], 1e-9))} · {sims}"),
-                   ui.tags.small((f"Kalshi {s['kal']:.0%}" + (f" · value {s['value']:+.1%}" if s["value"] is not None
-                                                              else "")) if s["kal"] is not None else "Kalshi: no price")))
+                   ui.tags.small((f"Kalshi {s['kal']:.0%}{poly}" + (f" · value {s['value']:+.1%}" if s["value"] is not None
+                                                                    else "")) if s["kal"] is not None
+                                 else "Kalshi: no price" + poly)))
 
 
 def sim_picks_block(games):
@@ -1101,20 +1108,23 @@ def props_section(d):
         blk = x.get("block") or ""
         tag = (ui.span("RECOMMENDED", class_="kchip rec") if x.get("rec") else
                None if blk.startswith("below") else ui.tags.small(f"Not a bet: {blk}", class_="muted"))
+        venue = "Polymarket" if x.get("book") == "polymarket_buy" else "DraftKings"
         rows.append(ui.tags.tr(
             ui.tags.td(ui.tags.b(PR.describe(x)), ui.tags.small(x.get("team") or ""), tag),
-            ui.tags.td(amer(x["odds"]), ui.tags.small(f"needs {1 / x['odds']:.1%}")),
+            ui.tags.td(amer(x["odds"]), ui.tags.small(f"{venue} · needs {1 / x['odds']:.1%}")),
             ui.tags.td(k_txt, ui.tags.small((f"fair {amer(1 / adj)}" if adj > 0 else "")
+                                            + (f" · Poly {x['p_poly']:.0%}" if x.get("p_poly") is not None else "")
                                             + (f" · sim {x['p_sim']:.0%}" if x.get("p_sim") is not None else ""))),
             ui.tags.td(ev_span(x["edge_mkt"]))))
-    return ui.div(ui.h6("Player props: DraftKings vs Kalshi"), ui.tags.table(
-        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Kalshi", "Edge")])),
+    return ui.div(ui.h6("Player props: DraftKings and Polymarket vs Kalshi"), ui.tags.table(
+        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "Price", "Kalshi", "Edge")])),
         ui.tags.tbody(*rows), class_="bk"),
-        ui.div(f"The best {len(rows)} of {d.get('props_n', len(ps))} DraftKings prop prices on this game that Kalshi also "
-               f"prices. Most sit 5-10% below Kalshi: that's DraftKings' margin on props. A prop is recommended at +{me:.0%} "
-               "or more, measured after taking out Kalshi's over bias (its overs have hit 1-3 points less often than "
-               "priced) and still positive at the worse side of its bid/ask, priced -250 to +300, with the player not on "
-               "the injury report; one per player, at most three a game.", class_="note"), class_="sect")
+        ui.div(f"The best {len(rows)} of {d.get('props_n', len(ps))} prop prices on this game (DraftKings, and Polymarket "
+               f"with its fee included) that Kalshi also prices. Most sit 5-10% below Kalshi: that's the margin. A prop is "
+               f"recommended at +{me:.0%} or more, measured after taking out Kalshi's over bias (its overs have hit 1-3 "
+               "points less often than priced) and still positive at the worse side of its bid/ask, priced -250 to +300, "
+               "with the player not on the injury report; one per player, at most three a game. A DraftKings price must "
+               "also beat Polymarket's chance for it when Polymarket prices it.", class_="note"), class_="sect")
 
 
 def soccer_detail(d, unit):

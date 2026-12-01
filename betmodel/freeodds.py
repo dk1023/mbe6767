@@ -374,6 +374,8 @@ def prices(comp: str, resolve, days: int = 3) -> dict:
                     rec[mk][b] = v
         if (p.get("ladder") or {}).get("polymarket"):
             rec.setdefault("ladder", {})["polymarket"] = p["ladder"]["polymarket"]
+        if p.get("pm"):
+            rec["pm"] = p["pm"]  # which Polymarket event it is (for its closing prices)
     return out
 
 

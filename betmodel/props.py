@@ -540,6 +540,42 @@ def kalshi_ladders() -> tuple[dict, list[str]]:
     return out, errs
 
 
+def pm_ladders() -> tuple[dict, list[str]]:
+    """Polymarket US's NFL prop ladders, keyed like Kalshi's ((home, away, stat, normalised name)); ({}, [why]) when
+    they can't be read (they never stop a run)."""
+    try:
+        from . import polymarket as PM
+        raw, errs = PM.prop_ladders()
+    except Exception as e:
+        return {}, [f"Polymarket props: {type(e).__name__}: {e}"]
+    out = {}
+    for (h, a, stat, name), v in raw.items():
+        out[(h, a, stat, norm(name))] = v
+    return out, errs
+
+
+def pm_offers(pm: dict) -> list[dict]:
+    """Polymarket's prop prices as places to bet, like DraftKings' offers: each tight step k gives OVER ('k or more',
+    Yes at the ask) and UNDER ('k - 1 or fewer', No at 1 - bid), the taker fee included in the odds. They're
+    checked against Kalshi's ladder (the other exchange), never against Polymarket's own price."""
+    from .polymarket import buy_odds
+    out = []
+    now = pd.Timestamp.now(tz="UTC").tz_localize(None)
+    for (h, a, stat, pn), lad in pm.items():
+        if lad.get("kickoff") is None or pd.Timestamp(lad["kickoff"]) <= now:
+            continue  # started (or unknown): Polymarket trades props during the game, and those aren't pre-game prices
+        for k, (b, ask, slug) in lad["steps"].items():
+            if not (0 < b <= ask < 1) or ask - b > MAX_GAP + 1e-9:
+                continue
+            for side, price in (("OVER", ask), ("UNDER", 1 - b)):
+                odds = buy_odds(price, lad["fee"])
+                if odds and 1.15 <= odds <= 8.0:  # outside this they say nothing a bet could use
+                    out.append({"stat": stat, "kind": "td" if stat == "td" else "ms", "player": lad["name"], "pn": pn,
+                                "team": lad["team"], "home": h, "away": a, "kickoff": lad["kickoff"], "k": int(k),
+                                "side": side, "line": int(k) - 0.5, "odds": float(odds), "book": "polymarket_buy"})
+    return out
+
+
 # ------------------------------------------------------------------------------------------------ Kalshi's over bias
 # Kalshi's prop prices this season were accurate overall (45,413 settled markets, Brier 0.150 vs 0.211 for no
 # skill), but its 'yes' side - the over - was too dear: from mid-October every week's 25-75% markets came in 1 to
@@ -771,10 +807,28 @@ def injured(raw: dict | None) -> dict:
     return out
 
 
-def evaluate(offers: list[dict], ladders: dict, cfg: dict, inj: dict) -> list[dict]:
+def pm_corrected(p_yes: float) -> float:
+    """Polymarket's over bias taken out of a 'yes' chance: its own fit in tuned.json (props.polymarket_recal) if
+    there is one, else Kalshi's. Tested Dec 1 2026 on 5,305 settled Polymarket NFL props (96 games, its last
+    tight price before kickoff): about calibrated overall (25-75% prices: overs -0.4 pts, s.e. 0.9) but drifting
+    like Kalshi's (Sep +0.9, Oct +0.1, Nov -1.4). On November, unseen, Kalshi's correction made it more accurate
+    (log-loss 0.51678 -> 0.51602; the miss -1.4 -> +0.3 pts) while a fit on Polymarket's own Sep-Oct didn't
+    (0.51718), so Kalshi's correction is used and no Polymarket fit is stored."""
+    if "pm" not in _RECAL:
+        fit = _tuned().get("polymarket_recal") or {}
+        _RECAL["pm"] = (float(fit["a"]), float(fit["b"])) if "a" in fit and "b" in fit else None
+    if _RECAL["pm"] is None:
+        return corrected(p_yes)
+    a, b = _RECAL["pm"]
+    return _inv(a + b * _logit(p_yes))
+
+
+def evaluate(offers: list[dict], ladders: dict, cfg: dict, inj: dict, pm: dict | None = None) -> list[dict]:
     """Offers that Kalshi prices, with Kalshi's chance for the side (p_raw: its own price; p_mkt: the lower of that
     and the over-bias-corrected one; p_lo: the same at the worse side of its bid/ask), the edges, and why each
-    can't be a recommended bet ('' when it can)."""
+    can't be a recommended bet ('' when it can). With `pm` (Polymarket's ladders), a DraftKings price must also
+    beat Polymarket's chance for it (over bias out), so an edge has to hold against both exchanges; a Polymarket
+    price is checked against Kalshi alone (never its own price)."""
     r, me = rules(cfg), min_edge(cfg)
     out = []
     for o in offers:
@@ -790,14 +844,24 @@ def evaluate(offers: list[dict], ladders: dict, cfg: dict, inj: dict) -> list[di
         else:
             p_raw = 1 - mid
             p, p_lo = min(1 - mid, 1 - corrected(mid)), min(1 - a, 1 - corrected(a))
+        q = None  # Polymarket's chance for the side, its over bias out (a second check on DraftKings' prices)
+        pl = pm.get((o["home"], o["away"], o["stat"], o["pn"])) if pm and o.get("book") != "polymarket_buy" else None
+        g2 = at_least(pl["steps"], o["k"], STATS[o["stat"]][6]) if pl else None
+        if g2:
+            m2 = g2[0]
+            q = min(m2, pm_corrected(m2)) if o["side"] == "OVER" else min(1 - m2, 1 - pm_corrected(m2))
+        p_k = p
+        if q is not None:
+            p = min(p, q)
         x = {**o, "p_raw": p_raw, "p_mkt": p, "p_lo": p_lo, "edge_mkt": p * o["odds"] - 1,
-             "edge_lo": p_lo * o["odds"] - 1,
+             "edge_lo": p_lo * o["odds"] - 1, "p_poly": None if g2 is None else (g2[0] if o["side"] == "OVER" else 1 - g2[0]),
              "kref": {"s": lad["series"], "t": tks, "k": ks, "x": o["k"], "ko": str(o["kickoff"])},
              "kmedian": median(lad["steps"])}
         st = inj.get((o["team"], o["pn"])) or inj.get((lad.get("team"), o["pn"]))
         gap = p - 1 / o["odds"]
         if x["edge_mkt"] < me:
-            x["block"] = "below your minimum edge"
+            x["block"] = (f"Polymarket prices it at {q:.0%}, which leaves only {x['edge_mkt']:+.1%}"
+                          if q is not None and p_k * o["odds"] - 1 >= me else "below your minimum edge")
         elif x["edge_lo"] <= 0:
             x["block"] = "the edge disappears at the worse side of Kalshi's bid/ask"
         elif x["edge_mkt"] > r["max_edge"]:
@@ -839,9 +903,10 @@ STAT_ORDER = ["pass_yds", "pass_att", "pass_cmp", "pass_tds", "pass_int", "rush_
 POS_ORDER = {"QB": 0, "RB": 1, "FB": 1, "WR": 2, "TE": 3}
 
 
-def sim_lines(rows: list[dict], games: dict, ladders: dict, pj) -> int:
+def sim_lines(rows: list[dict], games: dict, ladders: dict, pj, pm: dict | None = None) -> int:
     """Each game's simulated player lines (d['sim_lines']): for every over/under line DraftKings lists (and anytime
-    TDs), how often the player went over it in the simulated games, his average there, and Kalshi's chance."""
+    TDs), how often the player went over it in the simulated games, his average there, and Kalshi's chance (and
+    Polymarket's, raw, when `pm` prices it)."""
     from . import playersim as PS
     if pj is None:
         return 0
@@ -866,13 +931,16 @@ def sim_lines(rows: list[dict], games: dict, ladders: dict, pj) -> int:
         hist = pj.player(pn, team)
         pos = str(hist["position"].iloc[-1]) if hist is not None and len(hist) else ""
         lad = ladders.get((h, a, stat, pn))
+        pml = (pm or {}).get((h, a, stat, pn))
         for k, o in ks.items():
             kal = at_least(lad["steps"], k, STATS[stat][6]) if lad else None
+            pmk = at_least(pml["steps"], k, STATS[stat][6]) if pml else None
             pr = price.get((h, a, pn, team, stat, k), {})
             out.setdefault((h, a), []).append({
                 "player": o["player"], "team": team, "pos": pos, "stat": stat, "line": k - 0.5, "k": k,
                 "kind": o.get("kind"), "p_over": ch.get(k), "mean": mean, "median": med, "games": games_seen,
-                "kalshi": kal[0] if kal else None, "over_odds": pr.get("OVER"), "under_odds": pr.get("UNDER")})
+                "kalshi": kal[0] if kal else None, "poly": pmk[0] if pmk else None,
+                "over_odds": pr.get("OVER"), "under_odds": pr.get("UNDER")})
     n = 0
     for (h, a), xs in out.items():
         xs.sort(key=lambda x: (x["team"] != a, POS_ORDER.get(x["pos"], 4), x["player"],
@@ -952,14 +1020,19 @@ def why(p: dict) -> str:
                    else "")
         worse = f"; still {lo:.1%} at the worse side of its bid/ask" if lo is not None else ""
         src = p.get("src") or ""
+        pmv = p.get("book") == "polymarket_buy"
         seen = (f" DraftKings' price was {src}: check it's still {O.to_american(p['odds'])} or better."
-                if src and src != "DraftKings" else "")
+                if src and src not in ("DraftKings", "Polymarket") and not pmv else "")
         mid = p.get("sim_median") if p.get("sim_median") is not None else p.get("sim_mean")
         sim = (f" The simulation gives it {p['p_sim']:.0%}" + (f" (his middle game here: {mid:.0f} {stat})"
                                                                if mid is not None and p.get("stat") != "td" else "") + "."
                if p.get("p_sim") is not None else "")
-        return (f"Kalshi prices this at {raw if raw is not None else kp:.1%}{read}{bias}{worse}. DraftKings' "
-                f"{O.to_american(p['odds'])} needs {need:.1%}: edge {p['edge']:+.1%}.{med_txt}{sim}{seen}")
+        poly = (f" Polymarket has it at {p['p_poly']:.1%}, so the edge holds against both exchanges."
+                if p.get("p_poly") is not None and not pmv else "")
+        venue = "Polymarket's" if pmv else "DraftKings'"
+        fee = " (its fee included)" if pmv else ""
+        return (f"Kalshi prices this at {raw if raw is not None else kp:.1%}{read}{bias}{worse}. {venue} "
+                f"{O.to_american(p['odds'])}{fee} needs {need:.1%}: edge {p['edge']:+.1%}.{poly}{med_txt}{sim}{seen}")
     except Exception:
         return ""
 
@@ -972,11 +1045,14 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
         return [], []
     from . import slate
     offers, e1, src = dk_offers()
+    pm, e_pm = pm_ladders()  # Polymarket US: a second check on DraftKings' prices, and a place to bet (PC on or off)
+    pmo = pm_offers(pm)
+    notes = []
     if not offers:
         if e1 and "403" in e1[0]:
             why_not = e1[-1] if len(e1) > 1 else "your PC hasn't sent any prices yet"
-            notes = [f"Player props: not priced on this run. DraftKings' prop feed turns GitHub's servers away, and "
-                     f"{why_not} (it sends them every 20 minutes while it's on)."]
+            notes = [f"Player props: DraftKings' prices not priced on this run. DraftKings' prop feed turns GitHub's "
+                     f"servers away, and {why_not} (it sends them every 20 minutes while it's on)."]
         else:
             notes = [f"Player props: DraftKings listed none on this run" + (f" ({e1[0]})" if e1 else "")]
         try:  # no DraftKings prices: price checks from its lines on ESPN instead
@@ -994,15 +1070,18 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
                          + (f"; {len(e3)} game(s) didn't load" if e3 else ""))
             pj, sim_note = projector()  # the simulated player lines work from the lines alone
             if pj is not None:
-                sim_lines(lines, {(d["home"], d["away"]): d for d in details if d.get("sport") == "nfl"}, ladders, pj)
+                sim_lines(lines, {(d["home"], d["away"]): d for d in details if d.get("sport") == "nfl"}, ladders, pj,
+                          pm)
             elif sim_note:
                 notes.append(sim_note)
         except Exception as e:
             notes.append(f"Player props: price checks failed ({type(e).__name__}: {e})")
-        return [], notes
+        if not pmo:
+            return [], notes
     ladders, e2 = kalshi_ladders()
     inj = injured(raw_injuries)
-    ev = evaluate(offers, ladders, cfg, inj)
+    ev_dk = evaluate(offers, ladders, cfg, inj, pm)
+    ev = ev_dk + evaluate(pmo, ladders, cfg, inj)
     byg = {}
     for d in details:
         if d.get("sport") == "nfl":
@@ -1012,7 +1091,8 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
     if pj is not None:
         sim_note = add_sim([x for x in ev if r["min_odds"] - 1e-9 <= x["odds"] <= r["max_odds"] + 1e-9], byg, pj)
         try:  # every player's DraftKings lines, simulated (the game page's 'Simulated player lines')
-            sim_lines(offers, byg, ladders, pj)
+            if offers:
+                sim_lines(offers, byg, ladders, pj, pm)
         except Exception as e:
             sim_note = f"Player props: simulated lines failed ({type(e).__name__}: {e})"
     for x in ev:  # the simulation's veto (VETO): a side it gives 5-15 points less than Kalshi
@@ -1052,12 +1132,13 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
         for x in picks_now:
             units = min(slate.units_for(x["p_mkt"], x["odds"], cfg), float(r["max_units"]))
             cands.append({"sport": "nfl", "comp": "NFL", "game_date": gd, "home": h, "away": a, "market": "PROP",
-                          "selection": selection(x), "line": x["line"], "odds": x["odds"], "book": "draftkings",
+                          "selection": selection(x), "line": x["line"], "odds": x["odds"], "book": x["book"],
                           "model_prob": x["p_mkt"], "fair_odds": 1 / max(x["p_mkt"], 1e-9), "edge": x["edge_mkt"],
                           "stake": round(units * unit, 2), "units": units, "source": "auto",
                           "kref": json.dumps(x["kref"]), "player": x["player"], "stat": x["stat"], "side": x["side"],
                           "kind": x["kind"], "p_raw": x["p_raw"], "p_mkt": x["p_mkt"], "p_lo": x["p_lo"],
-                          "edge_lo": x["edge_lo"], "kmedian": x["kmedian"], "team": x["team"], "src": src,
+                          "edge_lo": x["edge_lo"], "kmedian": x["kmedian"], "team": x["team"],
+                          "src": src if x["book"] == "draftkings" else "Polymarket", "p_poly": x.get("p_poly"),
                           "p_sim": x.get("p_sim"), "sim_mean": x.get("sim_mean"), "sim_median": x.get("sim_median")})
             x["rec"] = True
         # the game page: prices that could be bets (inside the price window), recommended first, then best edge
@@ -1065,7 +1146,7 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
         page.sort(key=lambda x: (not x.get("rec"), -x["edge_mkt"]))
         d["props"] = [{**{k: x.get(k) for k in ("player", "team", "stat", "kind", "side", "k", "line", "odds", "p_raw",
                                                 "p_mkt", "p_lo", "edge_mkt", "edge_lo", "block", "rec", "kmedian",
-                                                "p_sim", "sim_mean")},
+                                                "p_sim", "sim_mean", "book", "p_poly")},
                        "kref": x["kref"]} for x in page[:40]]
         d["props_n"] = len(mine)
         for x in mine:
@@ -1082,10 +1163,13 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
         print(f"  ! prop price log: {e}")
     priced = sum(1 for x in ev)
     from_pc = f" ({src})" if src and src != "DraftKings" else ""
-    notes = [f"Player props: {len(offers):,} DraftKings prices{from_pc}, {priced:,} priced by Kalshi, "
-             f"{len(cands)} clear the bar"] + ([sim_note] if sim_note else [])
-    if e1 or e2:
-        notes.append("Player props: some lists didn't load (" + "; ".join((e1 + e2)[:3]) + ")")
+    n_pm = sum(1 for x in ev_dk if x.get("p_poly") is not None)
+    notes = notes + [f"Player props: {len(offers):,} DraftKings prices{from_pc} and {len(pmo):,} Polymarket prices, "
+                     f"{priced:,} priced by Kalshi ({n_pm:,} DraftKings prices also checked against Polymarket), "
+                     f"{len(cands)} clear the bar"] + ([sim_note] if sim_note else [])
+    errs = (e1 if offers else []) + e2 + e_pm
+    if errs:
+        notes.append("Player props: some lists didn't load (" + "; ".join(errs[:3]) + ")")
     return cands, notes
 
 

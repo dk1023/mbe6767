@@ -90,6 +90,7 @@ def totals_adjustment(feats: dict, coefs: dict | None = None) -> float:
 # pick rules weather_min_pts 2 and weather_hours 6. Turf improves the predicted total but as a bet it was 48.7% in
 # 2022-23 and 54.0% in 2024-26: not steady enough to create bets, so it stays out of the price check.
 BET_FACTORS = ("rain", "windy")
+WX_FACTORS = ("heavy_rain", "rain", "snowing", "wind15", "windy", "cold")  # the weather ones (forecast-dependent)
 
 
 MARGIN_FEATS = ["east_trip", "west_early", "travel", "altitude", "short_week", "bye", "division"]

@@ -190,15 +190,81 @@ def _kalshi_chances(x, km, ko):
     return None
 
 
+def _pm_chances(x, pg, ko):
+    """(win, push, lose) for one bet at Polymarket US's last pre-kickoff prices, or None. Its NFL spreads are the
+    away team's ('Panthers -3.5' = the away side), so a home line reads the away market at minus that line;
+    whole-number lines use the half-point steps either side for the push, like Kalshi's ladder."""
+    from . import polymarket as PM
+    sel, ev = str(x.selection), pg.event
+    line = None if x.line is None or pd.isna(x.line) else float(x.line)
+    cm = lambda slug: PM.close_mid(slug, ko)
+    if x.sport == "nfl":
+        home = sel == x.home
+        if x.market == "ML" or (x.market == "SPREAD" and line is not None and abs(line) < 1e-9):
+            if sel not in (x.home, x.away):
+                return None
+            p = cm(f"aec-{ev}")
+            lt = PM.long_team(f"aec-{ev}")
+            if p is None or lt is None:
+                return None
+            ph = p if lt == pg.h_ab else 1 - p
+            return (ph, 0.0, 1 - ph) if home else (1 - ph, 0.0, ph)
+
+        def hm_over(s):  # chance the home margin beats s (s = k + 0.5): 1 - P(the away team covers s)
+            p = cm(f"asc-{ev}-{'pos' if s > 0 else 'neg'}-{int(round(abs(s) - 0.5))}pt5")
+            return None if p is None else 1 - p
+        if x.market == "SPREAD" and line is not None and sel in (x.home, x.away):
+            t = -line if home else line  # home covers if margin > t; the away side if margin < t
+            if abs(t % 1 - 0.5) < 1e-9:
+                q = hm_over(t)
+                return None if q is None else ((q, 0.0, 1 - q) if home else (1 - q, 0.0, q))
+            hi, lo = hm_over(t + 0.5), hm_over(t - 0.5)
+            if hi is None or lo is None:
+                return None
+            push = max(lo - hi, 0.0)
+            return (hi, push, 1 - lo) if home else (1 - lo, push, hi)
+        if x.market == "TOTAL" and line is not None and sel in ("OVER", "UNDER"):
+            over = lambda t: cm(f"tsc-{ev}-total-{int(round(t - 0.5))}pt5")
+            if abs(line % 1 - 0.5) < 1e-9:
+                o = over(line)
+                return None if o is None else ((o, 0.0, 1 - o) if sel == "OVER" else (1 - o, 0.0, o))
+            hi, lo = over(line + 0.5), over(line - 0.5)
+            if hi is None or lo is None:
+                return None
+            push = max(lo - hi, 0.0)
+            return (hi, push, 1 - lo) if sel == "OVER" else (1 - lo, push, hi)
+        return None
+    if x.market == "1X2" and sel in ("H", "D", "A"):
+        ps = [cm(f"atc-{ev}-{s}") for s in (pg.h_ab, "draw", pg.a_ab)]
+        if any(p is None for p in ps) or sum(ps) <= 0:
+            return None
+        p = ps["HDA".index(sel)] / sum(ps)
+        return (p, 0.0, 1 - p)
+    if x.market == "OU25" and sel in ("OVER", "UNDER"):
+        o = cm(f"tsc-{ev}-2pt5")
+        return None if o is None else ((o, 0.0, 1 - o) if sel == "OVER" else (1 - o, 0.0, o))
+    return None
+
+
+def _mean_chances(*chs):
+    """The exchanges' closing chances averaged (each that could price the bet)."""
+    ok = [c for c in chs if c is not None]
+    if not ok:
+        return None
+    return tuple(float(np.mean([c[i] for c in ok])) for i in range(3))
+
+
 def grade_kalshi(max_games: int = 60) -> int:
-    """Closing-line value against Kalshi's last pre-kickoff prices for logged DraftKings prices AND your picks
-    (recommended, leans, least-bad), once a game has kicked off. Free; covers the Champions / Europa League too.
-    Returns how many got a value; ones Kalshi can't price are marked done so they aren't retried."""
+    """Closing-line value against the exchanges' last pre-kickoff prices (Kalshi's and Polymarket US's, averaged
+    where both price the bet) for logged prices at your books AND your picks (recommended, leans, least-bad), once
+    a game has kicked off. Free; covers the Champions / Europa League too. Returns how many got a value; ones
+    neither exchange can price are marked done so they aren't retried."""
     now = pd.Timestamp.now(tz="UTC").tz_localize(None)
     qs = ", ".join("?" * len(BETTABLE))
     with db.connect() as con:
         km = pd.read_sql_query("SELECT * FROM kalshi_games", con)
-        if km.empty:
+        pmg = pd.read_sql_query("SELECT * FROM pm_games", con)
+        if km.empty and pmg.empty:
             return 0
         cols = "sport, game_date, home, away, market, selection, line, odds, book"
         rows = pd.concat([
@@ -210,12 +276,15 @@ def grade_kalshi(max_games: int = 60) -> int:
     if rows.empty:
         return 0
     km["ko"] = pd.to_datetime(km["kickoff"], errors="coerce")
+    pmg["ko"] = pd.to_datetime(pmg["kickoff"], errors="coerce")
     idx = {(r.sport, r.game_date, r.home, r.away): r for r in km.itertuples()}
+    pidx = {(r.sport, r.game_date, r.home, r.away): r for r in pmg.itertuples()}
     out, games = [], 0
     for key, grp in rows.groupby(["sport", "game_date", "home", "away"]):
-        m = idx.get(key)
-        if m is None or pd.isna(m.ko) or m.ko > now - pd.Timedelta(minutes=10):
-            continue  # not started yet (or no Kalshi markets for it)
+        m, pg = idx.get(key), pidx.get(key)
+        ko = m.ko if m is not None and pd.notna(m.ko) else (pg.ko if pg is not None else None)
+        if ko is None or pd.isna(ko) or ko > now - pd.Timedelta(minutes=10):
+            continue  # not started yet (or neither exchange has it)
         games += 1
         if games > max_games:
             break
@@ -223,10 +292,16 @@ def grade_kalshi(max_games: int = 60) -> int:
         for x in grp.itertuples():
             k = (x.market, str(x.selection), None if x.line is None or pd.isna(x.line) else round(float(x.line), 2))
             if k not in seen:
+                kc = pc = None
                 try:
-                    seen[k] = _kalshi_chances(x, m, m.ko)
+                    kc = _kalshi_chances(x, m, m.ko) if m is not None and pd.notna(m.ko) else None
                 except Exception:
-                    seen[k] = None
+                    kc = None
+                try:
+                    pc = _pm_chances(x, pg, ko) if pg is not None else None
+                except Exception:
+                    pc = None
+                seen[k] = _mean_chances(kc, pc)
             ch = seen[k]
             if ch is None:
                 out.append((x.tbl, x.rid, None, None))
@@ -379,8 +454,8 @@ def view():
     prop_card = tags.div(prop_card, advice) if advice is not None else prop_card
     head = tags.h5("Price log: which edges beat the closing line", style="margin-top:26px")
     intro = tags.div("Every run saves every book's price with the edge the model saw. Once a game kicks off, each "
-                     "price at DraftKings, Kalshi or Polymarket (fee included) is checked against Kalshi's last price "
-                     "before kickoff (the sharp close; "
+                     "price at DraftKings, Kalshi or Polymarket (fee included) is checked against the exchanges' last "
+                     "prices before kickoff (Kalshi's and Polymarket's averaged: the sharp close; "
                      "otherwise the free closing line once the game is final). Average CLV above 0 for an edge size "
                      "means prices like that beat the market, which is what to set the minimum edge from.",
                      class_="note")

@@ -57,6 +57,10 @@ CREATE TABLE IF NOT EXISTS kalshi_games (
     s_game TEXT, s_spread TEXT, s_total TEXT, home_k TEXT, away_k TEXT,
     PRIMARY KEY (sport, game_date, home, away)
 );
+CREATE TABLE IF NOT EXISTS pm_games (
+    sport TEXT, game_date TEXT, home TEXT, away TEXT, kickoff TEXT, event TEXT, h_ab TEXT, a_ab TEXT,
+    PRIMARY KEY (sport, game_date, home, away)
+);
 CREATE TABLE IF NOT EXISTS api_cache (key TEXT PRIMARY KEY, saved REAL, body TEXT);
 CREATE TABLE IF NOT EXISTS api_calls (day TEXT, source TEXT, n INTEGER, PRIMARY KEY (day, source));
 """
@@ -100,6 +104,17 @@ def save_kalshi_games(rows: list[dict]) -> None:
     cols = ["sport", "game_date", "home", "away", "kickoff", "code", "s_game", "s_spread", "s_total", "home_k", "away_k"]
     with connect() as con:
         con.executemany(f"INSERT OR REPLACE INTO kalshi_games ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                        [[r.get(c) for c in cols] for r in rows])
+
+
+def save_pm_games(rows: list[dict]) -> None:
+    """Which Polymarket US event each game is (its slug and team codes), with the model's kickoff time, to fetch
+    its closing prices later."""
+    if not rows:
+        return
+    cols = ["sport", "game_date", "home", "away", "kickoff", "event", "h_ab", "a_ab"]
+    with connect() as con:
+        con.executemany(f"INSERT OR REPLACE INTO pm_games ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                         [[r.get(c) for c in cols] for r in rows])
 
 
