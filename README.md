@@ -396,6 +396,18 @@ a Windows scheduled task named "OddSea props"; double-click `props-sender.bat` t
 off), and the runs on GitHub use them while they're 30 minutes old or less. Those bet cards say how old
 DraftKings' price was, so check it's still the same or better before betting.
 
+### Soccer player props (goalscorers)
+
+Each Premier League, La Liga and Serie A match page (Champions and Europa League once DraftKings posts them) has a
+goalscorer board with a button per team: DraftKings' anytime and 2+ goals prices, the simulation's chance, and
+Kalshi's chance and value when its goalscorer markets are open (around match day; often thin, so only tight
+quotes count). The simulation shares out the goals the model expects each team to score by each player's expected
+goals per 90 (FotMob, recent matches counting more, pulled toward his position's when he has few minutes) and his
+usual minutes. It hasn't been tested against settled soccer props yet, so it's shown for information only and
+can't veto. A goalscorer prop is recommended by the same rules as an NFL prop, with soccer's minimum edge and
+prices up to +500, tracked in the Pick tracker and graded from ESPN's match events (a player who didn't take part
+is void). Like the NFL props, DraftKings' prices reach GitHub's runs through the PC.
+
 **Runs before kickoffs, PC on or off.** GitHub skips most of its scheduled runs, so each model run that finds a
 kickoff within 6 hours lines up the next one about 20 minutes later (the "OddSea next run" workflow waits 18
 minutes, then starts it; only the newest one waits, so runs never pile up). The PC is the backup: with each send,
