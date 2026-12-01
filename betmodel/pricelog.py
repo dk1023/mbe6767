@@ -211,8 +211,11 @@ def _pm_chances(x, pg, ko):
             return (ph, 0.0, 1 - ph) if home else (1 - ph, 0.0, ph)
 
         def hm_over(s):  # chance the home margin beats s (s = k + 0.5): 1 - P(the away team covers s)
-            p = cm(f"asc-{ev}-{'pos' if s > 0 else 'neg'}-{int(round(abs(s) - 0.5))}pt5")
-            return None if p is None else 1 - p
+            slug = f"asc-{ev}-{'pos' if s > 0 else 'neg'}-{int(round(abs(s) - 0.5))}pt5"
+            p = cm(slug)
+            if p is None or PM.long_team(slug) != pg.a_ab:
+                return None  # not the away team's market as expected: leave it to Kalshi rather than misread it
+            return 1 - p
         if x.market == "SPREAD" and line is not None and sel in (x.home, x.away):
             t = -line if home else line  # home covers if margin > t; the away side if margin < t
             if abs(t % 1 - 0.5) < 1e-9:
