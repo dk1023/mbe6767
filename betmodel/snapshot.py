@@ -547,6 +547,7 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
             if gd and not prop else None,
             tags.div(engine.describe_bet(p), class_="bet"),
             tags.div(f"{A.amer(p['odds'])} at {A.BOOKS.get(p['book'], p['book'])}{A.venue_price(p)}"),
+            tags.div(A.prices_line(gd, p), class_="note") if gd and A.prices_line(gd, p) else None,
             tags.div(f"{units:g}u  -  ${units * unit:,.2f}", class_="stake"),
             tags.div(tags.b("Why: "), wtxt, class_="why") if wtxt else None,
             tags.div(HTML(f"Edge <b>{p['edge']:+.1%}</b> - fair price {A.amer(1 / p['model_prob'])}; only bet at "

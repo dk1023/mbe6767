@@ -408,8 +408,8 @@ def describe_bet(p: dict) -> str:
         return props.describe(p)
     if m == "1X2":
         return {"H": f"{p['home']} to win", "D": "Draw", "A": f"{p['away']} to win"}.get(s, s)
-    if m == "OU25":
-        return f"{s.title()} 2.5 goals"
+    if m == "OU25":  # soccer goal total (2.5 unless DraftKings' line is another)
+        return f"{s.title()} {2.5 if line is None or pd.isna(line) else float(line):g} goals"
     if m == "SPREAD":
         return f"{s} {line:+g}"
     if m == "TOTAL":

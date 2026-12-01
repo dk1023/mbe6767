@@ -303,12 +303,14 @@ def kalshi_soccer(comp: str, resolve) -> dict:
         bycode[code] = rec
     if tser:
         for m in kalshi_markets(tser):
-            r, q = bycode.get(_code(m)), _ba(m)
-            if r is not None and q is not None and m.get("floor_strike") == 2.5:
-                b, a = q
-                p = (b + a) / 2
+            r, q, fs = bycode.get(_code(m)), _ba(m), m.get("floor_strike")
+            if r is None or q is None or fs is None:
+                continue
+            b, a = q
+            p = (b + a) / 2
+            r["ladder"].setdefault("OU25", {})[round(float(fs), 1)] = p  # every goal line (DraftKings' may be 3.5)
+            if float(fs) == 2.5:
                 r["totals"] = {"OVER": (2.5, 1 / p), "UNDER": (2.5, 1 / (1 - p))}
-                r["ladder"]["OU25"] = {2.5: p}
                 oo, ou = buy_odds(a, cf), buy_odds(1 - b, cf)
                 if oo and ou:
                     r["totals_buy"] = {"OVER": (2.5, oo), "UNDER": (2.5, ou)}
@@ -399,6 +401,47 @@ def _dk_novig(rec: dict, market: str, sel: str, line):
     except (TypeError, ValueError, KeyError):
         return None
     return None
+
+
+def _ladder_one(L: dict, market: str, sel: str, line):
+    """(win, push, lose) for a bet at its exact line from one exchange's ladder of mid prices, or None. Half-point
+    lines read straight off it; a whole-number line uses the half-point steps either side, whose difference is the
+    push chance (what a converted main-line price gets least right, at 3, 7 or 42)."""
+    if line is None:
+        return None
+    t = float(line)
+    if market == "SPREAD":
+        S = L.get("SPREAD") or {}  # home line h -> P(home covers h) = P(home margin > -h)
+        t = -t if sel == "H" else t  # home covers when margin > t; the away side when margin < t
+        win_side = sel == "H"
+        over = lambda s: S.get(round(-s, 1))
+    elif market in ("TOTAL", "OU25"):
+        T = L.get(market) or {}
+        win_side = sel == "OVER"
+        over = lambda s: T.get(round(s, 1))
+    else:
+        return None
+    if abs(t % 1 - 0.5) < 1e-9:
+        q = over(t)
+        if q is None:
+            return None
+        return (q, 0.0, 1 - q) if win_side else (1 - q, 0.0, q)
+    hi, lo = over(t + 0.5), over(t - 0.5)
+    if hi is None or lo is None or lo < hi - 0.02:
+        return None  # a step missing, or the ladder out of order (stale)
+    push = max(lo - hi, 0.0)
+    return (hi, push, 1 - lo) if win_side else (1 - lo, push, hi)
+
+
+def ladder_chances(rec: dict, market: str, sel: str, line, exclude: str | None = None):
+    """(win, push, lose) for a bet at its exact line from the exchanges' own ladders, averaged over those that price
+    it (Kalshi and Polymarket count the same: on 136 NFL games this season their closing moneylines were equally
+    accurate, median gap 0.13 points), leaving out `exclude`. None when neither prices that line."""
+    outs = [c for b in ("kalshi", "polymarket") if b != exclude
+            for c in [_ladder_one((rec.get("ladder") or {}).get(b) or {}, market, sel, line)] if c]
+    if not outs:
+        return None
+    return tuple(float(np.mean([c[i] for c in outs])) for i in range(3))
 
 
 def ref_probs(rec: dict, market: str, sel: str, line, venue: str | None = None) -> list | None:

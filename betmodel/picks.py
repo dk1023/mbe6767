@@ -287,14 +287,24 @@ def _final_from_index(p, espn_index):
         return None
 
 
+def _goal_line(p) -> float:
+    """A soccer goal-total bet's line (OU25 bets before Dec 2026 were all 2.5)."""
+    try:
+        v = float(p.line)
+        return 2.5 if np.isnan(v) else v
+    except (TypeError, ValueError):
+        return 2.5
+
+
 def _grade_from_score(p, hs, as_):
     """Grade any pick from a final score alone (no closing-line value yet)."""
     if p.sport == "soccer":
         if p.market == "1X2":
             out = "H" if hs > as_ else "D" if hs == as_ else "A"
             return ("won" if p.selection == out else "lost", f"{hs}-{as_}", None, None, None)
-        if p.market == "OU25":
-            return ("won" if (p.selection == "OVER") == (hs + as_ > 2.5) else "lost", f"{hs}-{as_}", None, None, None)
+        if p.market == "OU25":  # the bet's goal line (2.5 unless DraftKings' main line was another)
+            ln = _goal_line(p)
+            return ("won" if (p.selection == "OVER") == (hs + as_ > ln) else "lost", f"{hs}-{as_}", None, None, None)
         return None
     margin, total = hs - as_, hs + as_
     score = f"{p.away} {as_} - {p.home} {hs}"
@@ -385,10 +395,11 @@ def _settle_soccer(p, df):
             fair = O.devig(c, "shin")["HDA".index(p.selection)]
             close, clv = float(c["HDA".index(p.selection)]), float(p.odds * fair - 1)
     elif p.market == "OU25":
-        over = hg + ag > 2.5
+        ln = _goal_line(p)
+        over = hg + ag > ln
         status = "won" if (p.selection == "OVER") == over else "lost"
-        c = [r.get("cO25"), r.get("cU25")]
-        if np.all(np.isfinite(np.asarray(c, float))):
+        c = [r.get("cO25"), r.get("cU25")]  # football-data's closing odds are for 2.5 goals only
+        if abs(ln - 2.5) < 1e-9 and np.all(np.isfinite(np.asarray(c, float))):
             i = 0 if p.selection == "OVER" else 1
             close, clv = float(c[i]), float(p.odds * O.devig(c, "shin")[i] - 1)
     else:

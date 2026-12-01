@@ -121,6 +121,58 @@ def venue_price(b) -> str:
     return f" (buy at {cs}¢ or less; the odds include the fee)"
 
 
+def venue_prices(d, b) -> list[tuple[str, float]]:
+    """The same bet (market, side, line) at each place you bet - DraftKings, Kalshi, Polymarket - as
+    [(book, decimal odds)], best price first. Only venues with that exact line count."""
+    from .odds_api import BETTABLE
+    if not d or not b:
+        return []
+    mkt, sel, line = b.get("market"), str(b.get("selection")), b.get("line")
+    same = lambda a, c: a is not None and c is not None and abs(float(a) - float(c)) < 1e-9
+    out = []
+    if mkt == "PROP":
+        from . import props as P
+        pl, st, sd, _ = P.split_selection(sel) if "player" not in b else (b["player"], b["stat"], b["side"], None)
+        out = [(x.get("book") or "draftkings", float(x["odds"])) for x in d.get("props") or []
+               if x.get("player") == pl and x.get("stat") == st and x.get("side") == sd and same(x.get("line"), line)]
+    elif d.get("sport") == "nfl":
+        for bk, e in (d.get("books") or {}).items():
+            price = None
+            if mkt == "SPREAD" and e.get("spread"):
+                s = e["spread"]
+                if sel == d["home"] and same(s["home_pt"], line):
+                    price = s["home_price"]
+                elif sel == d["away"] and same(s["away_pt"], line):
+                    price = s["away_price"]
+            elif mkt == "TOTAL" and e.get("total") and same(e["total"]["pt"], line):
+                price = e["total"]["over_price" if sel == "OVER" else "under_price"]
+            elif mkt == "ML" and e.get("ml") and sel in (d["home"], d["away"]):
+                price = e["ml"]["home_price" if sel == d["home"] else "away_price"]
+            if price:
+                out.append((bk, float(price)))
+    elif mkt == "1X2" and sel in ("H", "D", "A"):
+        out = [(bk, float(v["HDA".index(sel)])) for bk, v in (d.get("books1x2") or {}).items()]
+    elif mkt == "OU25":
+        i, oa = (0 if sel == "OVER" else 1), d.get("ou_alt") or {}
+        src = oa.get("books") if line is not None and same(oa.get("line"), line) else (
+            d.get("booksou") if line is None or same(line, 2.5) else {})
+        out = [(bk, float(v[i])) for bk, v in (src or {}).items()]
+    best = {}
+    for bk, o in out:
+        if bk in BETTABLE and o > 1 and o > best.get(bk, 0):
+            best[bk] = o
+    return sorted(best.items(), key=lambda t: -t[1])
+
+
+def prices_line(d, b) -> str:
+    """'Prices: Kalshi -108 (buy at 51¢ or less) · DraftKings -110 · Polymarket -112' when 2+ venues have the bet."""
+    vs = venue_prices(d, b)
+    if len(vs) < 2:
+        return ""
+    return "Prices: " + " · ".join(f"{BOOKS.get(bk, bk)} {amer(o)}{venue_price({'odds': o, 'book': bk})}"
+                                   .replace("; the odds include the fee", "") for bk, o in vs)
+
+
 def ordered_books(books: dict):
     return sorted(books, key=lambda b: BOOK_ORDER.index(b) if b in BOOK_ORDER else 99)
 
@@ -430,6 +482,15 @@ def _why_text(d, b, kind) -> str:
         return (f"{BOOKS[b['book']]} sells {bet} at {price} with its fee included, which needs {need:.0%}. "
                 f"{VENUE_OTHERS[b['book']]} put it at {b['p_win_mkt']:.0%} (an exchange's own price "
                 f"never checks itself); with the model blended in, {pw:.0%}: edge {b['edge']:+.1%}.")
+    oa = d.get("ou_alt") or {}
+    if (d.get("sport") == "soccer" and b.get("market") == "OU25" and b.get("line") is not None and oa.get("line")
+            is not None and abs(float(b["line"]) - float(oa["line"])) < 1e-9 and oa.get("p_fair") is not None):
+        over = str(b["selection"]).upper() == "OVER"  # DraftKings' other goal line (not 2.5)
+        fl = (lambda q: q) if over else (lambda q: None if q is None else 1 - q)
+        pk_, pm_, pf_ = fl(oa["p_mkt"]), fl(oa.get("p_model")), fl(oa["p_fair"])
+        mod = f", the model alone {pm_:.0%} (it expects {d['xg'][0] + d['xg'][1]:.1f} goals)" if pm_ is not None else ""
+        return (f"{bet}: the exchanges' own {float(oa['line']):g}-goal prices say {pk_:.0%}{mod}. {price} needs "
+                f"{need:.0%}; blended {pf_:.0%}: edge {b['edge']:+.1%}.")
     v = PK.bet_views(d, b)
     if v is None:
         return ""
@@ -479,7 +540,7 @@ def best_bet(d, cfg=None):
         units = 0.5
     return {"kind": kind, "label": KIND_LABEL[kind], "bet": engine.describe_bet({**b, "home": d["home"], "away": d["away"]}),
             "price": amer(b["odds"]), "book": BOOKS.get(b["book"], b["book"]), "venue_price": venue_price(b),
-            "edge": b["edge"],
+            "prices": prices_line(d, b), "edge": b["edge"],
             "prob": b["model_prob"], "fair": amer(1 / b["model_prob"]) if b["model_prob"] > 0 else "-", "units": units,
             "min_edge": cfg["min_edge"]["nfl" if d["sport"] == "nfl" else "soccer"],
             "why": why_text(d, b, kind), "block": b.get("block") or ""}
@@ -645,6 +706,7 @@ def reco_box(d, unit):
                       ui.div(f"{bb['bet']}  {bb['price']}", class_="b"),
                       ui.div(f"at {bb['book']}{bb.get('venue_price') or ''}  -  model gives it {bb['prob']:.1%} "
                              f"(fair price {bb['fair']})  -  edge {bb['edge']:+.1%}"),
+                      ui.div(bb["prices"], class_="note") if bb.get("prices") else None,
                       ui.div(ui.tags.b("Why: "), bb["why"], class_="why") if bb.get("why") else None,
                       ui.div(why, class_="note"), class_=f"reco lean-box {bb['kind']}")
     units = slate.units_for(b["model_prob"], b["odds"], slate.user_config())
@@ -654,6 +716,7 @@ def reco_box(d, unit):
                   ui.div(f"at {BOOKS.get(b['book'], b['book'])}{venue_price(b)}  -  {units:g}u (${units * unit:,.2f})  -  "
                          f"edge {b['edge']:+.1%}"),
                   ui.div(ui.tags.b("Why: "), wtxt, class_="why") if wtxt else None,
+                  ui.div(prices_line(d, b), class_="note") if prices_line(d, b) else None,
                   ui.div(f"Fair price {amer(1 / b['model_prob'])}; only bet at {amer(b['odds'])} or better.", class_="note"),
                   class_="reco")
 
@@ -859,19 +922,24 @@ def sim_pick(x) -> dict:
     """The simulation's side of one DraftKings line (the likelier one; 'YES' for an anytime TD), with its chance,
     DraftKings' price for that side, Kalshi's chance for it (its own price, and the over-bias-corrected one used for
     value), and the value of DraftKings' price at Kalshi's chance."""
-    p, kal = x.get("p_over"), x.get("kalshi")
+    p, kal, poly = x.get("p_over"), x.get("kalshi"), x.get("poly")
+
+    def side_of(q, corr, over):  # (that exchange's own chance for the side, the value used: over bias out)
+        if q is None:
+            return None, None
+        return (q, min(q, corr(q))) if over else (1 - q, min(1 - q, 1 - corr(q)))
     if x["stat"] == "td":
-        side, ch, dk, ks = "YES", p, x.get("over_odds"), kal
-        kc = min(kal, PR.corrected(kal)) if kal is not None else None
+        side, ch, dk = "YES", p, x.get("over_odds")
     elif p >= 0.5:
-        side, ch, dk, ks = "OVER", p, x.get("over_odds"), kal
-        kc = min(kal, PR.corrected(kal)) if kal is not None else None
+        side, ch, dk = "OVER", p, x.get("over_odds")
     else:
         side, ch, dk = "UNDER", 1 - p, x.get("under_odds")
-        ks = None if kal is None else 1 - kal
-        kc = None if kal is None else min(1 - kal, 1 - PR.corrected(kal))
-    return {"side": side, "chance": ch, "dk": dk, "kal": ks, "kal_c": kc,
-            "value": kc * dk - 1 if kc is not None and dk else None}
+    over = side != "UNDER"
+    ks, kc = side_of(kal, PR.corrected, over)
+    ps, pc = side_of(poly, PR.pm_corrected, over)
+    mc = PR.mixed(kc, pc)  # both exchanges, weighted as for bets
+    return {"side": side, "chance": ch, "dk": dk, "kal": ks, "kal_c": kc, "poly": ps, "mix_c": mc,
+            "value": mc * dk - 1 if mc is not None and dk else None}
 
 
 def _stat_label(x) -> str:
@@ -964,16 +1032,15 @@ def _board_row(x, bets, checks):
         sims = f"over in {x['p_over']:.0%} of sims"
     tag = (ui.span(f"BET {s['side']}", class_="kchip rec") if key in bets else
            ui.span(f"CHECK {amer(checks[key]['need'])}", class_="kchip lean") if key in checks else None)
-    pv = x.get("poly")
-    poly = "" if pv is None else f" · Poly {(pv if s['side'] in ('OVER', 'YES') else 1 - pv):.0%}"
+    ex = " · ".join(t for t in ((f"Kalshi {s['kal']:.0%}" if s["kal"] is not None else ""),
+                                 (f"Poly {s['poly']:.0%}" if s.get("poly") is not None else "")) if t)
     return ui.tags.tr(
         ui.tags.td(_stat_label(x) + ("" if x["stat"] == "td" else f" {x['line']:g}"), ui.tags.small(_mid_avg(x))),
         ui.tags.td(*dk_txt, style="white-space:nowrap"),
         ui.tags.td(ui.span(s["side"], class_="kchip lean"), ui.tags.b(f" {s['chance']:.0%} "), tag,
                    ui.tags.small(f"fair {amer(1 / max(s['chance'], 1e-9))} · {sims}"),
-                   ui.tags.small((f"Kalshi {s['kal']:.0%}{poly}" + (f" · value {s['value']:+.1%}" if s["value"] is not None
-                                                                    else "")) if s["kal"] is not None
-                                 else "Kalshi: no price" + poly)))
+                   ui.tags.small((ex + (f" · value {s['value']:+.1%}" if s["value"] is not None else ""))
+                                 if ex else "no exchange price")))
 
 
 def sim_picks_block(games):
@@ -989,7 +1056,8 @@ def sim_picks_block(games):
                 continue
             s = sim_pick(x)
             key = (x["player"], x["stat"], s["side"], round(float(x["line"]), 1))
-            if s["dk"] and s["kal"] is not None and s["kal"] >= 0.5 and s["value"] is not None and s["value"] > 0 \
+            ex = PR.mixed(s["kal"], s.get("poly"))  # the exchanges' own chance for the side
+            if s["dk"] and ex is not None and ex >= 0.5 and s["value"] is not None and s["value"] > 0 \
                     and key not in bets:
                 rows.append((s["value"], d, x, s))
     if not rows:
@@ -999,15 +1067,18 @@ def sim_picks_block(games):
     for v, d, x, s in rows[:8]:
         what = (f"{x['player']} anytime TD" if x["stat"] == "td" else
                 f"{x['player']} {s['side'].lower()} {x['line']:g} {_stat_label(x).lower()}")
+        exs = " · ".join(t for t in ((f"Kalshi {s['kal']:.0%}" if s["kal"] is not None else ""),
+                                      (f"Poly {s['poly']:.0%}" if s.get("poly") is not None else "")) if t)
         body.append(ui.tags.tr(ui.tags.td(f"{d['away']} @ {d['home']}", ui.tags.small(when(d))),
                                ui.tags.td(ui.span("SIM PICK", class_="kchip lean"), " ", ui.tags.b(what),
-                                          ui.tags.small(f"sim {s['chance']:.0%} · Kalshi {s['kal']:.0%}")),
+                                          ui.tags.small(f"sim {s['chance']:.0%} · {exs}")),
                                ui.tags.td(amer(s["dk"]), ui.tags.small(f"value {v:+.1%}"))))
-    return ui.div(ui.h6("Sim picks: player props the simulation and Kalshi both like"), ui.tags.table(
+    return ui.div(ui.h6("Sim picks: player props the simulation and the exchanges both like"), ui.tags.table(
         ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Game", "Pick", "DraftKings")])),
         ui.tags.tbody(*body), class_="bk"),
-        ui.div("The simulation's side, where Kalshi favours the same side and DraftKings' price is worth more than "
-               "Kalshi's chance says (value). These clear no minimum edge, so they're like leans: small stakes at most, "
+        ui.div("The simulation's side, where the exchanges (Kalshi, Polymarket) favour the same side and DraftKings' "
+               "price is worth more than their chance says (value). These clear no minimum edge, so they're like leans: "
+               "small stakes at most, "
                "not tracked. A prop becomes a recommended bet (cards above) only when its value reaches your minimum "
                "edge with every rule passing.", class_="note"), class_="sect panel")
 
@@ -1116,8 +1187,8 @@ def props_section(d):
                                             + (f" · Poly {x['p_poly']:.0%}" if x.get("p_poly") is not None else "")
                                             + (f" · sim {x['p_sim']:.0%}" if x.get("p_sim") is not None else ""))),
             ui.tags.td(ev_span(x["edge_mkt"]))))
-    return ui.div(ui.h6("Player props: DraftKings and Polymarket vs Kalshi"), ui.tags.table(
-        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "Price", "Kalshi", "Edge")])),
+    return ui.div(ui.h6("Player props: DraftKings and Polymarket vs the exchanges"), ui.tags.table(
+        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "Price", "Exchanges", "Edge")])),
         ui.tags.tbody(*rows), class_="bk"),
         ui.div(f"The best {len(rows)} of {d.get('props_n', len(ps))} prop prices on this game (DraftKings, and Polymarket "
                f"with its fee included) that Kalshi also prices. Most sit 5-10% below Kalshi: that's the margin. A prop is "
@@ -1193,7 +1264,19 @@ def soccer_detail(d, unit):
                    ui.div(abs_col(H, hn, "home"), abs_col(A, an, "away"), class_="inj"), class_="sect")
     note = ui.div("EV uses fair probabilities: 5% model, 95% sharp market (Kalshi, else Betfair), the mix that tested "
                   "best. Positive EV in green.", class_="note")
-    return ui.div(BACK, detail_header(d), head, reco_box(d, unit), bars, sim_section(d), t1, t2, extra,
+    oa, t3 = d.get("ou_alt"), None
+    if oa and oa.get("p_fair") is not None and (oa.get("books") or {}).get("draftkings"):
+        o_, u_ = oa["books"]["draftkings"]
+        ln = f"{oa['line']:g}"
+        t3 = ui.div(ui.h6(f"Over / under {ln} goals (DraftKings' main line) - over {pct(oa['p_fair'])}"), ui.tags.table(
+            ui.tags.thead(ui.tags.tr(ui.tags.th("Book"), ui.tags.th(f"Over {ln}"), ui.tags.th(f"Under {ln}"))),
+            ui.tags.tbody(ui.tags.tr(ui.tags.td("DraftKings"),
+                                     ui.tags.td(amer(o_), ui.tags.small(ev_span(oa["p_fair"] * o_ - 1))),
+                                     ui.tags.td(amer(u_), ui.tags.small(ev_span((1 - oa["p_fair"]) * u_ - 1))))),
+            class_="bk"), ui.div(f"Priced from the exchanges' own {ln}-goal prices (Kalshi, Polymarket: over "
+                                 f"{pct(oa['p_mkt'])}); the model alone says {pct(oa.get('p_model'))}.", class_="note"),
+            class_="sect")
+    return ui.div(BACK, detail_header(d), head, reco_box(d, unit), bars, sim_section(d), t1, t2, t3, extra,
                   soccer_props_board(d), avail, note, class_="detail")
 
 
@@ -1609,7 +1692,7 @@ def server(input, output, session):
             gd = next((x for x in r.games if engine.game_id(x) == gid), None)
             prop = p["market"] == "PROP"
             wtxt = PR.why(p) if prop else (why_text(gd, p, "rec") if gd else "")
-            src = "Kalshi" if prop else "model"
+            src = "exchanges" if prop else "model"
             cards.append(ui.div(
                 ui.div(ui.span(f"{COMP_NAMES.get(p['comp'], p['comp'])} - {pd.Timestamp(p['game_date']):%a %d %b}"),
                        " ", ui.span("PLAYER PROP", class_="badge-old") if prop else None,
@@ -1619,6 +1702,7 @@ def server(input, output, session):
                 ui.div(ui.tags.b("Prediction: "), pred_text(gd), class_="note") if gd and not prop else None,
                 ui.div(engine.describe_bet(p), class_="bet"),
                 ui.div(f"{amer(p['odds'])} at {BOOKS.get(p['book'], p['book'])}{venue_price(p)}"),
+                ui.div(prices_line(gd, p), class_="note") if gd and prices_line(gd, p) else None,
                 ui.div(f"{units:g}u  -  ${units * unit:,.2f}", class_="stake"),
                 ui.div(ui.tags.b("Why: "), wtxt, class_="why") if wtxt else None,
                 ui.div(ui.HTML(f"Edge <b>{p['edge']:+.1%}</b> - {src} {p['model_prob']:.1%} vs price {1 / p['odds']:.1%}"

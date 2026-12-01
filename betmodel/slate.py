@@ -286,6 +286,16 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                            if b in odds_api.BETTABLE and all(s in v for s in "HDA")}
             g["betou"] = {b: [v["OVER"][1], v["UNDER"][1]] for b, v in rec["totals"].items()
                           if b in odds_api.BETTABLE and "OVER" in v and "UNDER" in v and v["OVER"][0] == 2.5}
+            # DraftKings' main goal total when it isn't 2.5 (about a third are 3.5): priced from the exchanges'
+            # own ladders at that line
+            dk_t = rec["totals"].get("draftkings") or {}
+            g.pop("ou_alt", None)
+            if "OVER" in dk_t and "UNDER" in dk_t and dk_t["OVER"][0] != 2.5 and abs(dk_t["OVER"][0] % 1 - 0.5) < 1e-9:
+                ln_ = float(dk_t["OVER"][0])
+                kl = freeodds.ladder_chances(rec, "OU25", "OVER", ln_)
+                if kl and kl[0] + kl[2] > 0:
+                    g["ou_alt"] = {"line": ln_, "p_mkt": kl[0] / (kl[0] + kl[2]),
+                                   "books": {"draftkings": [dk_t["OVER"][1], dk_t["UNDER"][1]]}}
 
     rows, cands, price_rows, kalshi_rows, pm_rows = [], [], [], [], []
     for (h, a), g in sorted(games.items(), key=lambda kv: kv[1]["date"]):
@@ -344,6 +354,21 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
         if "OU25" in g["sharp"]:
             for bk, v in (g.get("betou") or {}).items():
                 evals += [evaluate("OU25", s, i, v[i], bk) for i, s in enumerate(["OVER", "UNDER"])]
+        alt = g.get("ou_alt")
+        alt_evals = []
+        if alt:  # DraftKings' other goal line: the model's own chance there pooled with the exchanges' like 2.5
+            ln_ = alt["line"]
+            pm_ = float(mk_model.total(ln_)[0])
+            pf_ = float(O.pool([pm_, 1 - pm_], [alt["p_mkt"], 1 - alt["p_mkt"]], w)[0])
+            alt["p_model"], alt["p_fair"] = pm_, pf_
+            for i, sname in enumerate(["OVER", "UNDER"]):
+                price = float(alt["books"]["draftkings"][i])
+                f_, k_ = (pf_, alt["p_mkt"]) if i == 0 else (1 - pf_, 1 - alt["p_mkt"])
+                if price > 1:
+                    alt_evals.append({"market": "OU25", "selection": sname, "odds": price, "book": "draftkings",
+                                      "line": ln_, "edge": O.edge(f_, price), "model_prob": f_, "p_win": f_,
+                                      "edge_mkt": O.edge(k_, price), "p_win_mkt": k_, "stale": False, "_upd": None})
+            evals += alt_evals
         best = choose_best([e for e in evals if e], "soccer", cfg)
         if best:
             row["best"] = (f"{best['market']} {best['selection']} {O.to_american(best['odds'])} "
@@ -365,12 +390,12 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
             allo = ([("1X2", s, i, v[i], bk) for bk, v in (g.get("books1x2") or {}).items() for i, s in enumerate("HDA")] +
                     [("OU25", s, i, v[i], bk) for bk, v in (g.get("booksou") or {}).items()
                      for i, s in enumerate(["OVER", "UNDER"])])
-            for o in allo:
-                e = evaluate(*o)
+            for e in [evaluate(*o) for o in allo] + alt_evals:
                 if e is None:
                     continue
                 rec = bool(best and not best.get("block") and e["book"] == best["book"]
-                           and e["market"] == best["market"] and e["selection"] == best["selection"])
+                           and e["market"] == best["market"] and e["selection"] == best["selection"]
+                           and e["line"] == best.get("line"))
                 price_rows.append({"sport": "soccer", "comp": g["comp"], "game_date": g["date"].strftime("%Y-%m-%d"),
                                    "home": h, "away": a, "market": e["market"], "selection": e["selection"],
                                    "line": e["line"], "odds": e["odds"], "book": e["book"],
@@ -389,6 +414,8 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                 "sharp_1x2": O.devig(g["sharp"]["1X2"], "shin").tolist() if "1X2" in g["sharp"] else None,
                 "sharp_ou": O.devig(g["sharp"]["OU25"], "shin").tolist() if "OU25" in g["sharp"] else None,
                 "books1x2": g["books1x2"], "booksou": g["booksou"],
+                "ou_alt": ({k: v for k, v in alt.items() if k in ("line", "p_mkt", "p_model", "p_fair", "books")}
+                           if alt else None),
                 "btts": mk.btts(), "ah_line": mk.fair_ah_line(), "total_line": mk.fair_total_line(),
                 "ou": {ln: mk.total(ln)[0] for ln in (1.5, 2.5, 3.5)},
                 "scores": mk.top_scores(9),
@@ -547,6 +574,12 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
                 f = (hw, 0.0, hl) if s == "H" else (hl, 0.0, hw)
                 k = None if ml_ref is None else ((ml_ref, 0.0, 1 - ml_ref) if s == "H" else (1 - ml_ref, 0.0, ml_ref))
             venue = freeodds.EXCHANGES.get(book)
+            if not venue and lv and mkt in ("SPREAD", "TOTAL") and not (mkt == "TOTAL" and k_adj):
+                # DraftKings' line priced by the exchanges at that exact line (pushes on whole numbers included),
+                # rather than converted from their main line through the margin / total shape
+                kl = freeodds.ladder_chances(lv, mkt, s, line)
+                if kl is not None:
+                    k = kl
             if venue and lv:  # an exchange's own price: checked against the OTHER venues at its line, never itself
                 k = None
                 ref = freeodds.ref_probs(lv, mkt, s, line, venue)

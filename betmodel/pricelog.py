@@ -20,7 +20,7 @@ EDGE_BUCKETS = [(-9, 0, "below 0"), (0, .01, "0 to 1%"), (.01, .02, "1 to 2%"), 
                 (.03, .05, "3 to 5%"), (.05, 9, "5% and up")]
 HOUR_BUCKETS = [(-1, 3, "under 3 h"), (3, 12, "3 to 12 h"), (12, 48, "12 to 48 h"), (48, 1e6, "2+ days")]
 MARKETS = {"SPREAD": "NFL spread", "TOTAL": "NFL total", "ML": "NFL moneyline", "1X2": "Soccer result",
-           "OU25": "Soccer over/under 2.5"}
+           "OU25": "Soccer goal totals"}
 
 
 def frame() -> pd.DataFrame:
@@ -108,8 +108,9 @@ def _soccer_close(r, x):
     """(clv, None, closing price) for one logged soccer price, from the sharpest free closing odds."""
     if x.market == "1X2" and x.selection in ("H", "D", "A"):
         c, i = [r.cH, r.cD, r.cA], "HDA".index(x.selection)
-    elif x.market == "OU25" and x.selection in ("OVER", "UNDER"):
-        c, i = [r.cO25, r.cU25], 0 if x.selection == "OVER" else 1
+    elif x.market == "OU25" and x.selection in ("OVER", "UNDER") and (x.line is None or pd.isna(x.line)
+                                                                      or abs(float(x.line) - 2.5) < 1e-9):
+        c, i = [r.cO25, r.cU25], 0 if x.selection == "OVER" else 1  # the free closing odds are for 2.5 only
     else:
         return None
     if not all(pd.notna(v) and v > 1 for v in c):
@@ -183,7 +184,7 @@ def _kalshi_chances(x, km, ko):
         p = ps["HDA".index(sel)] / sum(ps)
         return (p, 0.0, 1 - p)
     if x.market == "OU25" and km.s_total and sel in ("OVER", "UNDER"):
-        p = ladder_p(km.s_total, km.code, 2.5)
+        p = ladder_p(km.s_total, km.code, 2.5 if line is None else line)  # the bet's own goal line
         if p is None:
             return None
         return (p, 0.0, 1 - p) if sel == "OVER" else (1 - p, 0.0, p)
@@ -244,7 +245,10 @@ def _pm_chances(x, pg, ko):
         p = ps["HDA".index(sel)] / sum(ps)
         return (p, 0.0, 1 - p)
     if x.market == "OU25" and sel in ("OVER", "UNDER"):
-        o = cm(f"tsc-{ev}-2pt5")
+        ln = 2.5 if line is None else line
+        if abs(ln % 1 - 0.5) > 1e-9:
+            return None
+        o = cm(f"tsc-{ev}-{int(round(ln - 0.5))}pt5")
         return None if o is None else ((o, 0.0, 1 - o) if sel == "OVER" else (1 - o, 0.0, o))
     return None
 

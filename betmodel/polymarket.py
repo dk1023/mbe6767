@@ -277,7 +277,7 @@ def soccer(comp: str, resolve, days: int = 9) -> dict:
                if m.get("type") == "soccer_team_full_time_winner"}
         games[sl] = {"home": h, "away": a, "date": _start(e), "H": win.get(h_ab), "D": win.get("draw"),
                      "A": win.get(a_ab), "h_ab": h_ab, "a_ab": a_ab}
-    ms = by_slug([f"tsc-{sl}-2pt5" for sl in games]) if games else {}
+    ms = by_slug([f"tsc-{sl}-{n}pt5" for sl in games for n in (1, 2, 3)]) if games else {}
     ov = fee_override()
     out = {}
     for sl, g in games.items():
@@ -291,14 +291,17 @@ def soccer(comp: str, resolve, days: int = 9) -> dict:
             rec["h2h"]["polymarket"] = {s: tot / mids[s] for s in "HDA"}
             rec["h2h"]["polymarket_buy"] = {s: buy_odds(qs[s][1], fee_coef(g[s], ov)) for s in "HDA"}
             lad["1X2"] = {s: mids[s] / tot for s in "HDA"}
-        m = ms.get(f"tsc-{sl}-2pt5")
-        q = _quote(m)
-        if q:
+        for n in (1, 2, 3):  # goal lines 1.5 / 2.5 / 3.5 (DraftKings' main line is sometimes 3.5)
+            m = ms.get(f"tsc-{sl}-{n}pt5")
+            q = _quote(m)
+            if not q:
+                continue
             b, a = q
             p, c = (b + a) / 2, fee_coef(m, ov)
-            rec["totals"]["polymarket"] = {"OVER": (2.5, 1 / p), "UNDER": (2.5, 1 / (1 - p))}
-            rec["totals"]["polymarket_buy"] = {"OVER": (2.5, buy_odds(a, c)), "UNDER": (2.5, buy_odds(1 - b, c))}
-            lad["OU25"] = {2.5: p}
+            lad.setdefault("OU25", {})[n + 0.5] = p
+            if n == 2:
+                rec["totals"]["polymarket"] = {"OVER": (2.5, 1 / p), "UNDER": (2.5, 1 / (1 - p))}
+                rec["totals"]["polymarket_buy"] = {"OVER": (2.5, buy_odds(a, c)), "UNDER": (2.5, buy_odds(1 - b, c))}
         if rec["h2h"] or rec["totals"]:
             out[(g["home"], g["away"])] = rec
     return out

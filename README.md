@@ -373,7 +373,17 @@ or no picks on many days; that's by design.
   exchange bets will be rare: they appear when one exchange lags the other. Every exchange price goes into the
   price log, graded against the exchanges' close like DraftKings', so the evidence will show whether they pay.
 - **On the bet card**, an exchange bet shows the most to pay per contract, for example "buy at 48¢ or less",
-  since exchanges show prices, not odds.
+  since exchanges show prices, not odds. Each card also lists the same bet's price at every venue that has that
+  line, best first, for example "Prices: Kalshi +124 (buy at 43¢ or less) · Polymarket +119 · DraftKings +115".
+- **Weighting the two exchanges.** On 136 settled NFL games this season, their closing moneylines were equally
+  accurate (log-loss 0.5888 Kalshi, 0.5885 Polymarket, 0.5886 averaged; median gap 0.13 points). So they count
+  the same.
+- **DraftKings' lines at their exact number.** A DraftKings spread or total is priced from the exchanges' own
+  prices at that line. A whole number like −3 or 42 takes its push chance from the half-point steps either
+  side, instead of being converted from the exchanges' main line. Soccer works the same way: when DraftKings'
+  main goal total is 3.5 (about a third of matches), it's priced from the exchanges' 3.5-goal prices.
+- **Why no extra exchange lines.** Because the two exchanges agree so closely, one exchange's price, after its
+  fee, can almost never beat the other's by your minimum edge, on any line. DraftKings is where prices drift.
 - **Player props** at Polymarket are covered in the next section. Kalshi's own prop prices can't pass the
   check against Kalshi, so Kalshi isn't a place to bet props.
 
@@ -422,12 +432,24 @@ day: on Nov 30, 93 of 94 receiving-yard steps were a cent or two wide hours befo
 out was still 30+ cents wide. So games starting within 36 hours are read, and games already under way are
 left out, because Polymarket keeps trading props during the game. They're used two ways:
 
-- **A second check on DraftKings' props.** When Polymarket prices the same player and number, a DraftKings price
-  must also beat Polymarket's chance for it, with its over bias taken out. So the edge holds against both
-  exchanges. The page says "Polymarket prices it at X%" when that check is what stopped a bet.
+- **Pricing DraftKings' props with both exchanges.** A DraftKings prop is priced by Kalshi and Polymarket together:
+  each one's chance with its over bias taken out, weighted 50/50 (tuning below). Either one alone is enough, so
+  Polymarket also prices players Kalshi doesn't list. A prop is blocked when the two disagree by more than
+  5 points, because one of them is then usually out of date.
 - **A place to bet props.** Each tight Polymarket step is a bet: Yes for the over, No for the under, at the ask
   or 1 − bid plus its fee. It's checked against Kalshi's ladder with all the rules above, never against
   Polymarket's own price. Polymarket answers GitHub's servers, so these can be found with your PC off.
+
+**Tuning the mix (Dec 1 2026).** 3,670 settled props priced on both exchanges (96 games, Sept–Nov), each at its
+last tight price before kickoff:
+- **They agree closely.** The median gap is 0.5 points, and 99% are within 3 points.
+- **50/50 predicted best.** On November games it never saw, log-loss was 0.53074 for 50/50, against 0.53080 for
+  Kalshi alone and 0.53083 for Polymarket alone. A weighting fitted on September–October did worse on November.
+- **A big gap is a warning.** When the two were 4+ points apart (13 props), overs came in well below the mixed
+  price, hence the 5-point block.
+
+The settings are in `tuned.json` (props.mix). Prop bets are graded against both exchanges' closing prices with
+the same weights.
 
 **Polymarket's over bias, tested.** 5,305 settled Polymarket NFL props from 96 games (Sept–Nov 2026), each at
 its last tight price before kickoff:
