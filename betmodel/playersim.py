@@ -120,11 +120,17 @@ class Projector:
             self.d = self.d.assign(pn=self.d["player_display_name"].map(norm)).sort_values("order")
             for (pn, team), g in self.d.groupby(["pn", "team"]):
                 self._by[(pn, team)] = g
-            # position means over players with a real role in the stat (so a team's 4th receiver doesn't set it)
+            # position means over players with a real role in the stat (so a team's 4th receiver doesn't set it):
+            # games with some of the stat for yards and catches; for touchdowns and interceptions, where 0 is the usual
+            # game, games with real volume instead (counting only games he scored put a receiver at 1.1 TDs a game
+            # instead of about 0.4, so the simulation overrated every anytime TD)
+            tg = pd.to_numeric(self.d["targets"], errors="coerce").fillna(0) if "targets" in self.d else 0
+            role = {"td": (self.d["carries"] + tg) >= 5, "pass_tds": self.d["attempts"] >= 15,
+                    "pass_int": self.d["attempts"] >= 15}
             self.pos = {}
             for stat in list(COLS) + ["rr_yds", "td"]:
                 c = _col(stat)
-                pm = self.d[self.d[c] > 0].groupby("position")[c].mean()
+                pm = self.d[role.get(stat, self.d[c] > 0)].groupby("position")[c].mean()
                 self.pos[stat] = pm.to_dict()
 
     def player(self, pn: str, team: str, before_order: int | None = None) -> pd.DataFrame | None:

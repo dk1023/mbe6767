@@ -155,7 +155,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         from . import props
         n_p = props.grade_kalshi()
         if n_p:
-            notes.append(f"Graded {n_p:,} player-prop prices and bets against Kalshi's closing price")
+            notes.append(f"Graded {n_p:,} player-prop prices and bets against the exchanges' closing prices")
     except Exception as e:
         notes.append(f"Price log grading failed: {e}")
 
@@ -225,6 +225,31 @@ def bettable(res: "RunResult") -> list:
     games = {game_id(d): d for d in res.games}
     return [p for p in res.recommended
             if not ((d := games.get(f"{p['sport']}|{p['home']}|{p['away']}")) is not None and picks._started(d))]
+
+
+def open_earlier(res: "RunResult") -> list:
+    """Recommended bets logged on EARLIER runs that are still open and whose game hasn't kicked off. They're not in
+    this run's list when this run couldn't see their price (DraftKings' props need your PC on) or the price moved;
+    each is still worth taking at its logged price or better."""
+    try:
+        d = db.picks("open")
+    except Exception:
+        return []
+    if d is None or len(d) == 0:
+        return []
+    d = d[d["source"] == "auto"]
+    now_keys = {_key(p) for p in res.recommended}
+    games = {game_id(x): x for x in res.games}
+    today = pd.Timestamp.today().normalize()
+    out = []
+    for p in d.to_dict("records"):
+        if _key(p) in now_keys or pd.Timestamp(p["game_date"]) < today - pd.Timedelta(days=1):
+            continue
+        g = games.get(f"{p['sport']}|{p['home']}|{p['away']}")
+        if g is not None and picks._started(g):
+            continue
+        out.append(p)
+    return sorted(out, key=lambda p: (str(p["game_date"]), str(p["home"])))
 
 
 def _stamp(details: list) -> None:

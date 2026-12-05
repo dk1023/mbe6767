@@ -22,6 +22,12 @@ def to_american(dec: float) -> str:
     return f"+{(dec - 1) * 100:.0f}" if dec >= 2 else f"{-100 / (dec - 1):.0f}"
 
 
+def spct(x: float, d: int = 1) -> str:
+    """Signed percent for display: '+2.3%', '-1.0%', and '0.0%' for anything that rounds to zero (never '-0.0%')."""
+    s = f"{x:+.{d}%}"
+    return s[1:] if float(s[1:-1]) == 0 else s
+
+
 def fair_odds(p: float) -> tuple[float, str]:
     p = float(np.clip(p, 1e-9, 1))
     return 1 / p, to_american(1 / p)

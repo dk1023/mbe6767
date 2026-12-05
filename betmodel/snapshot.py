@@ -554,9 +554,12 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
                           f"{A.amer(p['odds'])} or better" + ("<br><u>Open game page</u>" if gi is not None else "")),
                      class_="note"),
             class_=f"bm-card {p['sport']}", onclick=f"openGame({gi})" if gi is not None else None))
+    earlier = A.earlier_block(res, unit, lambda i, d: f"openGame({i})")
     bets = tags.div(*cards, class_="bm-cards") if cards else tags.div(
-        "No bets cleared the minimum edge on this run. The model's best bet on every game is below.", class_="empty")
-    bets = tags.div(bets, A.price_checks_block(games), A.sim_picks_block(games),
+        "No new bets cleared the minimum edge on this run." + (" Bets found earlier that are still open are just below."
+                                                              if earlier else "")
+        + " The model's best bet on every game is further down.", class_="empty")
+    bets = tags.div(bets, earlier, A.price_checks_block(games), A.sim_picks_block(games),
                     A.all_bets_table(games, lambda i, d: f"openGame({i})", unit, res.ran_at))
 
     # tracker: only the bets that cleared the edge (the same view as the PC app's Pick tracker)
@@ -596,11 +599,8 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
                           onclick="OSRun.tap()", title="Run the model on GitHub now (about a minute)") if rp else None
     if rp:
         stale = tags.div(tags.div(
-            f"Prices and injuries are as of the model run ({ran}). GitHub is scheduled to run it every 2 hours and "
-            "every 15-25 minutes in the 6 hours before a kickoff, but it skips many scheduled runs. So with the key "
-            "saved on this phone, opening this page within 6 hours of a kickoff when the prices are over an hour old "
-            "starts a fresh run by itself (about a minute). Scores update live from ESPN while the page is open. "
-            "Tap Run for fresh prices any time. ",
+            f"Prices as of the {ran} run. Runs repeat about every 20 minutes in the 6 hours before kickoffs; this "
+            "phone starts one if prices are over an hour old then. Scores update live. Tap Run for fresh prices. ",
             tags.button("Run options", type="button", class_="oslink", onclick="OSRun.sheet()")),
             class_="stale")
     else:

@@ -311,7 +311,7 @@ def soccer(comp: str, resolve, days: int = 9) -> dict:
 def close_mid(slug: str, kickoff) -> float | None:
     """A market's last mid price (its Yes side) before kickoff, from its price history, when the quote then was
     tight (freeodds.CLOSE_GAP); None if unknown. Cached for good once fetched (call only after kickoff)."""
-    from .freeodds import CLOSE_GAP
+    from .freeodds import CLOSE_GAP, note_close_fail
     ko = pd.Timestamp(kickoff)
     ko = ko.tz_localize("UTC") if ko.tzinfo is None else ko
     end = int(ko.timestamp())
@@ -327,9 +327,11 @@ def close_mid(slug: str, kickoff) -> float | None:
                   f"&timestamp.endTimestamp={end - 30}&fidelity=1")
     except urllib.error.HTTPError as e:
         if e.code != 404:
+            note_close_fail()
             return None  # not cached: tried again next time
         js = {}  # no such market (that line isn't listed): remembered as unknown
     except Exception:
+        note_close_fail()
         return None
     for pt in reversed(js.get("history") or []):
         try:

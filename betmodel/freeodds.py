@@ -87,7 +87,7 @@ def _ba(m: dict):
         b, a = float(m["yes_bid_dollars"]), float(m["yes_ask_dollars"])
     except (TypeError, ValueError, KeyError):
         return None
-    if a <= 0 or b <= 0 or a < b or a - b > MAX_GAP:
+    if a <= 0 or b <= 0 or a < b or a - b > MAX_GAP + 1e-9:  # tolerance: 0.31 - 0.27 is 0.04000000000000004
         return None
     return b, a
 
@@ -507,9 +507,22 @@ def _dollars(node):
         return None
 
 
+_CLOSE_FAILS = [0]  # closing-price requests that failed (Kalshi's or Polymarket's): see close_fails()
+
+
+def close_fails() -> int:
+    """How many closing-price lookups have failed on a request so far (rate limits, timeouts). The grading compares
+    this before and after a bet to leave it for the next run instead of saving it as unknown for good."""
+    return _CLOSE_FAILS[0]
+
+
+def note_close_fail() -> None:
+    _CLOSE_FAILS[0] += 1
+
+
 def close_mid(series: str, ticker: str | None, kickoff) -> float | None:
     """Kalshi's last mid price before kickoff (1-minute candles, else hourly), as a chance; None if unknown.
-    Cached for good once fetched (call only after kickoff)."""
+    Cached for good once fetched (call only after kickoff); a failed request isn't cached (see close_fails)."""
     if not ticker:
         return None
     ko = pd.Timestamp(kickoff)
@@ -519,21 +532,25 @@ def close_mid(series: str, ticker: str | None, kickoff) -> float | None:
     hit = db.cache_get(key, 24 * 365)
     if hit is not None:
         return hit.get("p")
-    p = None
+    p, failed = None, False
     for interval, back_h in ((1, 2), (60, 24)):
         try:
             js = _get(f"{KALSHI_API}/series/{series}/markets/{ticker}/candlesticks"
                       f"?start_ts={end - back_h * 3600}&end_ts={end}&period_interval={interval}")
         except Exception:
+            failed = True
             continue
         for c in reversed(js.get("candlesticks") or []):
             if int(c.get("end_period_ts") or 0) > end:
                 continue
             b, a = _dollars(c.get("yes_bid")), _dollars(c.get("yes_ask"))
-            if b is not None and a is not None and 0 < b <= a and a - b <= CLOSE_GAP:
+            if b is not None and a is not None and 0 < b <= a and a - b <= CLOSE_GAP + 1e-9:
                 p = (a + b) / 2
                 break
         if p is not None:
             break
+    if p is None and failed:
+        note_close_fail()
+        return None  # not remembered: a request failed (often Kalshi's rate limit), so it's tried again later
     db.cache_put(key, {"p": p})
     return p

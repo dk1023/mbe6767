@@ -1152,18 +1152,19 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
             x["block"] = (f"the simulation gives it {x['p_sim']:.0%}, {-100 * gap:.0f} points under Kalshi: sides it "
                           "doubts by that much came in about 2 points below Kalshi's price this season")
     unit = cfg.get("unit", 10)
-    have = _logged_props()
+    have, bets_logged = _logged_props(), _logged_prop_bets()
     cands, rows = [], []
     now = pd.Timestamp.now(tz="UTC").tz_localize(None)
     for (h, a), d in byg.items():
         mine = [x for x in ev if x["home"] == h and x["away"] == a
                 and (d.get("kickoff") is None or abs(pd.Timestamp(d["kickoff"]) - x["kickoff"]) < pd.Timedelta(days=1))]
         gd = pd.Timestamp(d["date"]).strftime("%Y-%m-%d")
-        # the game page: each player-stat-side's best DraftKings price, best edge first
+        # the game page: each player-stat-side's best price, best edge first. A price that passes the rules beats a
+        # blocked one with a bigger edge (a blocked +400 milestone used to hide a good over/under on the same side).
         best = {}
         for x in mine:
             key = (x["pn"], x["stat"], x["side"])
-            if key not in best or x["edge_mkt"] > best[key]["edge_mkt"]:
+            if key not in best or (not x["block"], x["edge_mkt"]) > (not best[key]["block"], best[key]["edge_mkt"]):
                 best[key] = x
         shown = sorted(best.values(), key=lambda x: -x["edge_mkt"])
         logged = have.get((gd, h, a), {})
@@ -1174,6 +1175,14 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
             prev = logged.get(x["pn"])
             if prev is not None and prev != selection(x):
                 x["block"] = "already a tracked prop on this player for this game"
+                continue
+            was = bets_logged.get((gd, h, a), {}).get(x["pn"])
+            if prev is not None and was is not None and (
+                    was[1] is None or abs(float(was[1]) - float(x["line"])) > 1e-9 or (was[2] or "") != (x["book"] or "")):
+                # the same bet at a new line or venue: the tracker keeps the first one, so listing this as a new bet
+                # would show a different number than the tracker (and invite a second bet on the same player)
+                x["block"] = (f"already tracked at {float(was[1]):g} on {VENUE_NAMES.get(was[2], was[2])} for this game"
+                              if was[1] is not None else "already a tracked prop on this player for this game")
                 continue
             if prev is None and len(set(logged) | players) >= r["per_game"]:
                 x["block"] = f"this game already has {r['per_game']} props (they move together)"
@@ -1237,6 +1246,20 @@ def _logged_props() -> dict:
     return out
 
 
+VENUE_NAMES = {"draftkings": "DraftKings", "polymarket_buy": "Polymarket", "kalshi_buy": "Kalshi"}
+
+
+def _logged_prop_bets() -> dict:
+    """{(game_date, home, away): {player: (selection, line, book)}} for props already logged (any status)."""
+    with db.connect() as con:
+        rows = con.execute("SELECT game_date, home, away, selection, line, book FROM picks WHERE market='PROP' "
+                           "AND source NOT IN ('lean', 'leastbad')").fetchall()
+    out = {}
+    for gd, h, a, s, ln, bk in rows:
+        out.setdefault((gd, h, a), {})[norm(split_selection(s)[0])] = (s, ln, bk)
+    return out
+
+
 # ------------------------------------------------------------------------------------------------ price log
 PRICE_COLS = ["game_date", "home", "away", "kickoff", "hrs", "player", "team", "stat", "kind", "side", "k", "line",
               "odds", "book", "p_raw", "p_mkt", "p_lo", "edge_mkt", "edge_lo", "kref", "rec"]
@@ -1290,9 +1313,10 @@ def price_view():
     if d.empty:
         return None
     t = price_table()
-    head = tags.h6("Player props: which edges beat Kalshi's close")
-    stat = tags.div(f"{len(d):,} prop prices logged (DraftKings within 5% of Kalshi's price) · "
-                    f"{int(d['kclv'].notna().sum()):,} graded against Kalshi's last price before kickoff", class_="note")
+    head = tags.h6("Player props: which edges beat the exchanges' close")
+    stat = tags.div(f"{len(d):,} prop prices logged (DraftKings near the exchanges' price) · "
+                    f"{int(d['kclv'].notna().sum()):,} graded against the exchanges' last prices before kickoff",
+                    class_="note")
     if t.empty:
         return tags.div(head, stat, class_="hcard")
     rows = [tags.tr(tags.td(k), tags.td(f"{int(r.prices):,}"),
@@ -1304,6 +1328,9 @@ def price_view():
 
 
 # ------------------------------------------------------------------------------------------------ grading
+RETRY_DAYS = 3  # a closing price whose request failed is tried again for this long after kickoff, then left unknown
+
+
 def _kalshi_close(kref: dict):
     """Kalshi's chance at the bet's k from its last prices before kickoff (read between two steps the same way as
     when the bet was priced), or None."""
@@ -1342,13 +1369,16 @@ def _close(kref: dict):
 def grade_kalshi(max_rows: int = 400) -> int:
     """Closing-line value against the exchanges' last pre-kickoff prices (Kalshi's and Polymarket's, weighted as
     when priced) for prop bets and logged prop prices whose game has kicked off. Returns how many got a value."""
+    from . import freeodds as F
     now = pd.Timestamp.now(tz="UTC").tz_localize(None)
+    started = str(now - pd.Timedelta(minutes=10))[:19]
     with db.connect() as con:
         con.execute(SCHEMA)
         picks = con.execute("SELECT id, selection, odds, kref FROM picks WHERE market='PROP' AND kgraded_at IS NULL "
                             "AND kref IS NOT NULL").fetchall()
-        logs = con.execute("SELECT rowid, side, odds, kref FROM prop_prices WHERE kgraded_at IS NULL "
-                           "LIMIT ?", (max_rows,)).fetchall()
+        # only games that have started, oldest first (unstarted games' rows used to fill the window and stall it)
+        logs = con.execute("SELECT rowid, side, odds, kref FROM prop_prices WHERE kgraded_at IS NULL AND kickoff <= ? "
+                           "ORDER BY kickoff LIMIT ?", (started, max_rows)).fetchall()
     out = {"picks": [], "prop_prices": []}
     cache = {}
     for tbl, rows in (("picks", [(i, split_selection(s)[2], o, k) for i, s, o, k in picks]), ("prop_prices", logs)):
@@ -1363,11 +1393,15 @@ def grade_kalshi(max_rows: int = 400) -> int:
                 continue  # not started yet
             key = json.dumps([kr.get("s"), kr.get("t"), kr.get("x"), kr.get("ko"), kr.get("pm")])
             if key not in cache:
+                f0 = F.close_fails()
                 try:
-                    cache[key] = _close(kr)
+                    cache[key] = (_close(kr), F.close_fails() > f0)
                 except Exception:
-                    cache[key] = None
-            p = cache[key]
+                    cache[key] = (None, True)
+            p, failed = cache[key]
+            if failed and ko > now - pd.Timedelta(days=RETRY_DAYS):
+                continue  # a closing price didn't load (often a rate limit): tried again on the next run
+
             if p is not None and side == "UNDER":
                 p = 1 - p
             out[tbl].append((None if p is None else float(p * odds - 1), None if p is None else float(p), rid))

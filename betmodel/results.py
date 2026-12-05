@@ -10,6 +10,11 @@ COMP_NAMES = {"NFL": "NFL", "EPL": "Premier League", "LALIGA": "La Liga", "SERIE
               "UCL": "Champions League", "UEL": "Europa League"}
 
 
+def usd(x: float) -> str:
+    """Signed dollars with the sign in front: '+$2.73', '-$0.35' (not '$-0.35')."""
+    return f"{'-' if x < -0.004 else '+'}${abs(x):,.2f}"
+
+
 def _side(home, away, m):
     if m is None or pd.isna(m):
         return "-"
@@ -369,7 +374,7 @@ def view(unit: float = 10.0, limit: int = 200):
                         class_=f"rkpi {tone}" if tone else "rkpi")
 
     def money(r):
-        return f"{r['units']:+.2f}u (${r['units'] * unit:+,.2f})"
+        return f"{r['units']:+.2f}u ({usd(r['units'] * unit)})"
 
     tot = bet_record(d)
     ptot = pred_record(d)
@@ -385,15 +390,15 @@ def view(unit: float = 10.0, limit: int = 200):
                           "is OddSea's call on who wins (soccer: home win / draw / away win): the model blended with "
                           "the market it saw before the game, about 90% market, which matched the books' closing line "
                           "on 5,000 past games. 'Model alone' is the model's own call. Only predictions made before "
-                          "kickoff count.", class_="note"),
+                          "kickoff count. Player props have their own record in the Pick tracker.", class_="note"),
                  class_="rhead"),
-        tags.div(kpi("Recommended bets", _rec_txt(rec) if rec["n"] else "-",
+        tags.div(kpi("Recommended game bets", _rec_txt(rec) if rec["n"] else "-",
                      (f"{money(rec)} at 1u each" + (f" · {rec['open']} open" if rec["open"] else "")) if rec["n"]
                      else f"{rec['open']} open, none graded yet",
                      tone=("pos" if rec["units"] >= 0 else "neg") if rec["n"] else None),
                  kpi("Every game (incl. leans & least-bad)", _rec_txt(tot),
                      f"{tot['hit']:.1%} hit · {tot['open']} still open" if tot["hit"] is not None else f"{tot['open']} open"),
-                 kpi("1 unit on every game", money(tot), f"ROI {tot['roi']:+.1%} on {tot['n']} bets" if tot["roi"] is not None else "",
+                 kpi("1 unit on every game", money(tot), f"ROI {O.spct(tot['roi'])} on {tot['n']} bets" if tot["roi"] is not None else "",
                      tone=("pos" if tot["units"] >= 0 else "neg") if tot["n"] else None),
                  kpi("Predictions right", f"{ptot['w']}-{ptot['l']}" if ptot["n"] else "-",
                      (f"{ptot['pct']:.0%} called the result" if ptot["pct"] is not None else "")
@@ -414,8 +419,8 @@ def view(unit: float = 10.0, limit: int = 200):
                 w, l, pu = (int((x["status"] == s).sum()) for s in ("won", "lost", "push"))
                 u = float(x["u1"].sum())
                 kc = x["kclv"].dropna()
-                sub = f"{u:+.2f}u (${u * unit:+,.2f}) · ROI {u / len(x):+.1%}" + (
-                    f" · vs Kalshi's close {kc.mean():+.1%}" if len(kc) else "")
+                sub = f"{u:+.2f}u ({usd(u * unit)}) · ROI {O.spct(u / len(x))}" + (
+                    f" · vs the exchanges' close {O.spct(kc.mean())}" if len(kc) else "")
                 past = PRED_BACKTEST.get(mk)
                 cards.append(tags.div(tags.div(f"{label}: {mlabel}", class_="k"),
                                       tags.div(f"{w}-{l}" + (f"-{pu}" if pu else ""), class_="v"),
@@ -470,7 +475,7 @@ def view(unit: float = 10.0, limit: int = 200):
                 tags.td(t.score or ""),
                 tags.td(tags.span(lab, class_=f"kchip {cls}"), " ",
                         tags.b(f"{engine.describe_bet(t._asdict())} {amer(t.odds)}"),
-                        tags.small(f"edge {t.edge:+.1%}" if pd.notna(t.edge) else "")),
+                        tags.small(f"edge {O.spct(t.edge)}" if pd.notna(t.edge) else "")),
                 tags.td(tags.span(res, class_=f"res {t.status}")),
                 tags.td(f"{t.u1:+.2f}u"), tags.td(f"{t.run:+.2f}u"),
                 pcell,

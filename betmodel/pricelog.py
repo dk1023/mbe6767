@@ -282,6 +282,8 @@ def grade_kalshi(max_games: int = 60) -> int:
             ignore_index=True)  # player props are graded by props.grade_kalshi (their own Kalshi markets)
     if rows.empty:
         return 0
+    from . import freeodds as F
+    from .props import RETRY_DAYS
     km["ko"] = pd.to_datetime(km["kickoff"], errors="coerce")
     pmg["ko"] = pd.to_datetime(pmg["kickoff"], errors="coerce")
     idx = {(r.sport, r.game_date, r.home, r.away): r for r in km.itertuples()}
@@ -295,7 +297,7 @@ def grade_kalshi(max_games: int = 60) -> int:
         games += 1
         if games > max_games:
             break
-        seen = {}
+        seen, f0, mine = {}, F.close_fails(), []
         for x in grp.itertuples():
             k = (x.market, str(x.selection), None if x.line is None or pd.isna(x.line) else round(float(x.line), 2))
             if k not in seen:
@@ -311,10 +313,13 @@ def grade_kalshi(max_games: int = 60) -> int:
                 seen[k] = _mean_chances(kc, pc)
             ch = seen[k]
             if ch is None:
-                out.append((x.tbl, x.rid, None, None))
+                mine.append((x.tbl, x.rid, None, None))
                 continue
             w, _, lo = ch
-            out.append((x.tbl, x.rid, float(w * (x.odds - 1) - lo), float(w / (w + lo)) if w + lo > 0 else None))
+            mine.append((x.tbl, x.rid, float(w * (x.odds - 1) - lo), float(w / (w + lo)) if w + lo > 0 else None))
+        if F.close_fails() > f0 and ko > now - pd.Timedelta(days=RETRY_DAYS):
+            continue  # a closing price didn't load (often a rate limit): the game is tried again on the next run
+        out.extend(mine)
     if out:
         t = db.now()
         with db.connect() as con:
@@ -423,7 +428,7 @@ def advice_view(min_edge: dict | None = None):
         tags.thead(tags.tr(*[tags.th(h) for h in ("Market", "Your minimum", "Prices at 3%+ · vs close", "Evidence points to")])),
         tags.tbody(*body), class_="bk"), class_="sect"),
         tags.div(f"For each market, the smallest edge whose prices at your books (DraftKings, Kalshi, Polymarket) "
-                 f"beat Kalshi's closing price by "
+                 f"beat the exchanges' closing prices by "
                  f"{ADVICE_CLV:.0%} or more on average, over {ADVICE_MIN_N}+ graded prices. Advice only: your minimum "
                  "edge stays what you set (settings.json, min_edge). Expect 'not enough yet' for a few weeks.",
                  class_="note"), class_="hcard")
@@ -474,8 +479,9 @@ def view():
                     f"{len(g):,} prices at your books graded so far", class_="pagehint", style="margin-top:8px")
     if g.empty:
         return tags.div(head, intro, stat, tags.div(
-            "Nothing graded yet. Prices are graded against Kalshi's closing price on the first free update or run "
-            "after kickoff (all competitions, including the Champions and Europa League); games Kalshi doesn't "
+            "Nothing graded yet. Prices are graded against the exchanges' closing prices (Kalshi's and Polymarket's) "
+            "on the first free update or run after kickoff (all competitions, including the Champions and Europa "
+            "League); games the exchanges don't "
             "list fall back to nflverse (NFL, the morning after) or football-data.co.uk (domestic soccer, about "
             "twice a week).", class_="note"), prop_card)
 

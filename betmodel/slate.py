@@ -387,8 +387,10 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                             "kickoff": str(pd.Timestamp(ko)), **g["pm"]})
         if ko is None or pd.isna(ko) or pd.Timestamp(ko) > now_utc:  # price log: every book's pre-game prices
             hrs = _hrs_to(ko)
-            allo = ([("1X2", s, i, v[i], bk) for bk, v in (g.get("books1x2") or {}).items() for i, s in enumerate("HDA")] +
-                    [("OU25", s, i, v[i], bk) for bk, v in (g.get("booksou") or {}).items()
+            refs = set(odds_api.REFS)  # (not the exchanges' mid prices: the reference itself, never graded or bet)
+            allo = ([("1X2", s, i, v[i], bk) for bk, v in (g.get("books1x2") or {}).items() if bk not in refs
+                     for i, s in enumerate("HDA")] +
+                    [("OU25", s, i, v[i], bk) for bk, v in (g.get("booksou") or {}).items() if bk not in refs
                      for i, s in enumerate(["OVER", "UNDER"])])
             for e in [evaluate(*o) for o in allo] + alt_evals:
                 if e is None:
@@ -617,7 +619,8 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
                             "away": r.away_team, "kickoff": str(ko), **lv["pm"]})
         if lv and not started and pd.isna(r.result):  # price log: every book's pre-game prices
             hrs = _hrs_to(ko)
-            for b in set(lv["spreads"]) | set(lv["totals"]) | set(lv["h2h"]):
+            # (not the exchanges' mid prices: they're the reference itself, never graded or bet)
+            for b in (set(lv["spreads"]) | set(lv["totals"]) | set(lv["h2h"])) - set(odds_api.REFS):
                 allo = ([("SPREAD", s, v[0], v[1], b) for s, v in lv["spreads"].get(b, {}).items()] +
                         [("TOTAL", s, v[0], v[1], b) for s, v in lv["totals"].get(b, {}).items()] +
                         [("ML", s, None, v, b) for s, v in lv["h2h"].get(b, {}).items()])

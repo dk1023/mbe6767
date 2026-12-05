@@ -379,8 +379,9 @@ ESPN_SOCCER = "https://site.api.espn.com/apis/site/v2/sports/soccer/{lg}/summary
 
 
 def scorers(lg: str, eid) -> tuple[dict, set] | None:
-    """({player: goals}, players who took part) from ESPN once the match is final (own goals don't count)."""
-    key = f"espn:scorers:{eid}"
+    """({player: goals}, players who took part) from ESPN once the match is final. Penalties count (ESPN calls them
+    'Penalty - Scored', with no 'goal' in the name); own goals and shootout kicks don't."""
+    key = f"espn:scorers2:{eid}"  # v2: the first version missed penalties
     hit = db.cache_get(key, 24 * 400)
     if hit is not None:
         return hit["goals"], set(hit["played"])
@@ -391,7 +392,8 @@ def scorers(lg: str, eid) -> tuple[dict, set] | None:
     goals, played = {}, set()
     for ev in js.get("keyEvents") or []:
         t = str((ev.get("type") or {}).get("text") or (ev.get("type") or {}).get("type") or "").lower()
-        if "goal" in t and "own" not in t and not ev.get("ownGoal"):
+        scored = ev["scoringPlay"] if isinstance(ev.get("scoringPlay"), bool) else ("goal" in t or "penalty - scored" in t)
+        if scored and "own" not in t and not ev.get("ownGoal") and not ev.get("shootout") and "shootout" not in t:
             for part in (ev.get("participants") or [])[:1]:
                 nm = norm((part.get("athlete") or {}).get("displayName"))
                 if nm:

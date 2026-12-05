@@ -41,7 +41,12 @@ def pct(x, d=0):
 def ev_span(ev):
     if ev is None or not np.isfinite(ev):
         return ui.span("-")
+    if abs(ev) < 0.0005:  # not '-0.0%'
+        return ui.span("0.0%", class_="ev-neg")
     return ui.span(f"{ev:+.1%}", class_="ev-pos" if ev > 0 else "ev-neg")
+
+
+SHARP_ONLY = ("kalshi", "polymarket")  # the exchanges' mid prices: the sharp reference, not prices you can bet
 
 
 def local(ts):
@@ -171,6 +176,38 @@ def prices_line(d, b) -> str:
         return ""
     return "Prices: " + " · ".join(f"{BOOKS.get(bk, bk)} {amer(o)}{venue_price({'odds': o, 'book': bk})}"
                                    .replace("; the odds include the fee", "") for bk, o in vs)
+
+
+def earlier_block(res, unit, onclick=None):
+    """Bets to take: recommended bets from earlier runs that are still open and not started (engine.open_earlier),
+    with the price they were found at. None when there are none."""
+    rows = engine.open_earlier(res)
+    if not rows:
+        return None
+    games = {engine.game_id(x): (i, x) for i, x in enumerate(res.games)}
+    body, show = [], 6  # the first few; a button shows the rest (a long list pushed everything else far down a phone)
+    for n, p in enumerate(rows[:60]):
+        gi = games.get(f"{p['sport']}|{p['home']}|{p['away']}")
+        match = f"{p['away']} @ {p['home']}" if p["sport"] == "nfl" else f"{p['home']} v {p['away']}"
+        when_txt = when(gi[1]) if gi else pd.Timestamp(p["game_date"]).strftime("%a %d %b")
+        units = (p.get("stake") or 0) / unit if unit else 0
+        body.append(ui.tags.tr(
+            ui.tags.td(match, ui.tags.small(when_txt)),
+            ui.tags.td(ui.tags.b(engine.describe_bet(p)),
+                       ui.tags.small(f"found at {amer(p['odds'])} on {BOOKS.get(p['book'], p['book'])}"
+                                     f"{venue_price(p)} · edge then {O.spct(p['edge'])}" if p.get("edge") is not None else "")),
+            ui.tags.td(ui.tags.b(f"{amer(p['odds'])} or better"), ui.tags.small(f"{units:g}u")),
+            onclick=onclick(gi[0], gi[1]) if (onclick and gi) else None, class_="more" if n >= show else None))
+    more = (ui.tags.button(f"Show all {len(body)}", type="button", class_="morebtn",
+                           onclick="this.closest('.earlier').classList.add('all'); this.remove();")
+            if len(body) > show else None)
+    return ui.div(ui.h6(f"Still open from earlier runs ({len(rows)})"), ui.tags.table(
+        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Game", "Bet", "Take at")])),
+        ui.tags.tbody(*body), class_="bk"), more,
+        ui.div("Recommended on an earlier run and still open: this run didn't list them again, usually because it "
+               "couldn't see their price (DraftKings' prop prices come from your PC). Each is still worth taking at "
+               "the price shown or better; check it first. They're tracked in the Pick tracker.", class_="note"),
+        class_="sect panel earlier")
 
 
 def ordered_books(books: dict):
@@ -560,7 +597,7 @@ def best_line(d):
     if bb is None:
         return ui.div("Best bet: no bookable prices yet", class_="bline")
     # least-bad: likely, but the price charges for it (its value is shown, so 'likely' isn't mistaken for 'good')
-    extra = f"{bb['prob']:.0%} likely · value {bb['edge']:+.1%}" if bb["kind"] == "neg" else f"edge {bb['edge']:+.1%}"
+    extra = f"{bb['prob']:.0%} likely · value {O.spct(bb['edge'])}" if bb["kind"] == "neg" else f"edge {O.spct(bb['edge'])}"
     return ui.div(ui.span(bb["label"], class_=f"kchip {bb['kind']}"),
                   ui.span(f"{bb['bet']} {bb['price']}", class_="bb"),
                   ui.span(f"{bb['book']} · {extra}", class_="bm"), result_chip(d), class_="bline")
@@ -856,6 +893,8 @@ def nfl_detail(d, unit):
 
     rows_s, rows_t, rows_m = [], [], []
     for b in ordered_books(d["books"]):
+        if b in SHARP_ONLY:
+            continue  # the exchanges' mid prices are the sharp reference (shown above), not a price to bet
         e = d["books"][b]
         nm = BOOKS.get(b, b)
         if "spread" in e:
@@ -988,8 +1027,8 @@ def props_board(d):
             body += [_board_row(x, bets, checks) for x in xs]
         if not body:
             return ui.div("No DraftKings player lines for this team on this run.", class_="note")
-        return ui.tags.table(
-            ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Sim pick · Kalshi")])),
+        return ui.tags.table(  # short headers: they don't wrap, and the table must fit a phone
+            ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DK", "Sim pick")])),
             ui.tags.tbody(*body), class_="bk props")
 
     # one button per team; the switch is plain JavaScript on the button itself, so it works on the phone page too
@@ -1010,13 +1049,13 @@ def _board_note(n: str):
     return ui.div(f"Sim pick: the side the model's {n} simulated games favour, with its chance and fair price (each "
                   "player's earlier games, scaled to this game's expected score). The pick follows the median, his "
                   "middle simulated game, not the average: yards are lopsided (a few big games pull the average up), "
-                  "so a player can average more than the line and still finish under it in most games. Kalshi: its "
-                  "chance for that same side; value is DraftKings' price at Kalshi's chance (its over bias taken out). "
-                  "BET: the line also beats Kalshi's price by your minimum edge with every rule passing; those are the "
-                  "only props tracked. CHECK: no DraftKings price was seen, so that's the price to look for in the app. "
-                  "On this season's settled props the simulation was less accurate than Kalshi (Brier 0.164 vs 0.151), "
-                  "so a sim pick on its own isn't a tested bet; it vetoes a bet when it gives that side 5 to 15 points "
-                  "less than Kalshi.", class_="note")
+                  "so a player can average more than the line and still finish under it in most games. Kalshi / Poly: "
+                  "each exchange's chance for that same side; value is DraftKings' price at their combined chance (over "
+                  "bias taken out). BET: the line also beats the exchanges' price by your minimum edge with every rule "
+                  "passing; those are the only props tracked. CHECK: no DraftKings price was seen, so that's the price "
+                  "to look for in the app. On this season's settled props the simulation was less accurate than Kalshi "
+                  "(Brier 0.164 vs 0.151), so a sim pick on its own isn't a tested bet; it vetoes a bet when it gives "
+                  "that side 5 to 15 points less than the exchanges.", class_="note")
 
 
 def _board_row(x, bets, checks):
@@ -1024,11 +1063,11 @@ def _board_row(x, bets, checks):
     s = sim_pick(x)
     key = (x["player"], x["stat"], s["side"], round(float(x["line"]), 1))
     if x["stat"] == "td":
-        dk_txt = [f"Yes {amer(x['over_odds'])}"] if x.get("over_odds") else ["no price seen"]
+        dk_txt = [f"Yes {amer(x['over_odds'])}"] if x.get("over_odds") else ["no price"]
         sims = f"scored in {x['p_over']:.0%} of sims"
     else:
         dk_txt = ([f"O {amer(x['over_odds'])}", ui.tags.br(), f"U {amer(x['under_odds'])}"]
-                  if x.get("over_odds") and x.get("under_odds") else ["line only, no price seen"])
+                  if x.get("over_odds") and x.get("under_odds") else ["no price"])
         sims = f"over in {x['p_over']:.0%} of sims"
     tag = (ui.span(f"BET {s['side']}", class_="kchip rec") if key in bets else
            ui.span(f"CHECK {amer(checks[key]['need'])}", class_="kchip lean") if key in checks else None)
@@ -1124,14 +1163,17 @@ def sim_lines_section(d):
 
 
 CHECKS_NOTE = ("DraftKings' prop prices weren't available on this run: its feed turns GitHub's servers away, and your "
-               "PC sends them only while it's on. ESPN still shows DraftKings' lines, so these are the lines where "
-               "Kalshi's price says DraftKings' usual price could be a bet. Open the prop in the DraftKings app and bet "
-               "it only on this exact line, at this price or better. Price checks aren't tracked.")
+               "PC sends them only while it's on. ESPN still shows DraftKings' lines, so these are the lines where the "
+               "exchanges' price (Kalshi, Polymarket) says DraftKings' usual price could be a bet. Open the prop in the "
+               "DraftKings app and bet it only on this exact line, at this price or better. Price checks aren't tracked.")
 
 
 def _k_txt(x) -> str:
+    """The exchanges' chance for a prop side: their own price, then the value used (over bias out) when it differs."""
     raw, adj = x.get("p_raw"), x["p_mkt"]
-    return f"{raw:.1%}" + (f" → {adj:.1%}" if raw is not None and abs(raw - adj) >= 0.0005 else "")
+    src = ("Kalshi + Poly" if x.get("p_kal") is not None and x.get("p_poly") is not None else
+           "Poly" if x.get("p_poly") is not None and x.get("p_kal") is None else "Kalshi")
+    return f"{src} {raw:.1%}" + (f" → {adj:.1%}" if raw is not None and abs(raw - adj) >= 0.0005 else "")
 
 
 def price_checks_block(games):
@@ -1142,7 +1184,7 @@ def price_checks_block(games):
         return None
     body = [ui.tags.tr(ui.tags.td(f"{d['away']} @ {d['home']}", ui.tags.small(when(d))),
                        ui.tags.td(ui.tags.b(PR.describe(x)), ui.tags.small(x.get("team") or "")),
-                       ui.tags.td(ui.tags.b(f"{amer(need)} or better"), ui.tags.small(f"Kalshi {_k_txt(x)}")))
+                       ui.tags.td(ui.tags.b(f"{amer(need)} or better"), ui.tags.small(_k_txt(x))))
             for need, d, x in rows[:12]]
     return ui.div(ui.h6("Price checks: player props to check in the DraftKings app"), ui.tags.table(
         ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Game", "Prop", "Bet it at")])),
@@ -1156,7 +1198,7 @@ def _checks_section(d):
                        ui.tags.td(ui.tags.b(f"{amer(x['need'])} or better")))
             for x in d.get("prop_checks") or []]
     return ui.div(ui.h6("Player props: price checks"), ui.tags.table(
-        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Kalshi", "Bet it at")])),
+        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Exchanges", "Bet it at")])),
         ui.tags.tbody(*rows), class_="bk"), ui.div(CHECKS_NOTE, class_="note"), class_="sect")
 
 
@@ -1224,6 +1266,8 @@ def soccer_detail(d, unit):
                   class_="sect")
     r1 = []
     for b in ordered_books(d["books1x2"]):
+        if b in SHARP_ONLY:
+            continue  # the exchanges' mid prices are the sharp reference ('Books (no-vig)' above), not a price to bet
         v = d["books1x2"][b]
         r1.append(ui.tags.tr(ui.tags.td(BOOKS.get(b, b)),
                              *[ui.tags.td(amer(v[i]), ui.tags.small(ev_span(pf[i] * v[i] - 1))) for i in range(3)]))
@@ -1232,6 +1276,8 @@ def soccer_detail(d, unit):
         ui.tags.tbody(*r1), class_="bk"), class_="sect") if r1 else None
     r2 = []
     for b in ordered_books(d["booksou"]):
+        if b in SHARP_ONLY:
+            continue
         o, u = d["booksou"][b]
         r2.append(ui.tags.tr(ui.tags.td(BOOKS.get(b, b)),
                              ui.tags.td(amer(o), ui.tags.small(ev_span(d["po_fair"] * o - 1))),
@@ -1258,12 +1304,20 @@ def soccer_detail(d, unit):
         xi = ui.div(ui.tags.small(("Confirmed XI: " if lu_type == "confirmed" else "Predicted XI: ") +
                                   ", ".join(p["name"].split()[-1] for p in starters)), class_="injrow") if starters else None
         m = d["mult"][0 if side == "home" else 1]
+        empty = "No notable absences" if has_avail else "No absence data on this run"
         return ui.div(ui.tags.b(name), ui.div(f"Availability effect on {name}'s xG: x{m:.2f}", class_="injrow"),
-                      *(items or [ui.div("No notable absences", class_="injrow")]), xi)
+                      *(items or [ui.div(empty, class_="injrow")]), xi)
+    # FotMob (lineups, most leagues' absences) stopped answering automated requests on Dec 3 2026; FPL still covers the
+    # Premier League's injuries. With neither for this match, say there's no data rather than 'no absences'.
+    has_avail = bool(lu or d["absences"].get(H) or d["absences"].get(A) or d.get("comp") == "EPL")
     avail = ui.div(ui.h6("Lineups & absences (FotMob / FPL)" + (" - lineups confirmed" if lu_type == "confirmed" else "")),
-                   ui.div(abs_col(H, hn, "home"), abs_col(A, an, "away"), class_="inj"), class_="sect")
-    note = ui.div("EV uses fair probabilities: 5% model, 95% sharp market (Kalshi, else Betfair), the mix that tested "
-                  "best. Positive EV in green.", class_="note")
+                   ui.div(abs_col(H, hn, "home"), abs_col(A, an, "away"), class_="inj"),
+                   None if has_avail else ui.div("FotMob isn't answering automated requests, so lineups and absences "
+                                                 "aren't known for this match; the prices still reflect them.",
+                                                 class_="note"), class_="sect")
+    note = ui.div("EV uses the model + market chance (about 10% model, 90% the exchanges' mid prices), the mix that "
+                  "tested best; a green EV can come from the model's view alone, which isn't a bet. Positive EV in green.",
+                  class_="note")
     oa, t3 = d.get("ou_alt"), None
     if oa and oa.get("p_fair") is not None and (oa.get("books") or {}).get("draftkings"):
         o_, u_ = oa["books"]["draftkings"]
@@ -1676,13 +1730,16 @@ def server(input, output, session):
                                unit, r.ran_at)
         gidx = {engine.game_id(x): j for j, x in enumerate(r.games)}
         recs = engine.bettable(r)  # a recommendation whose game has kicked off stays on its game card
-        checks = ui.div(price_checks_block(r.games), sim_picks_block(r.games))
+        earlier = earlier_block(r, unit, lambda i, d: f"bmActive({i}); " + click("goto_game", engine.game_id(d)) + OPEN)
+        checks = ui.div(earlier, price_checks_block(r.games), sim_picks_block(r.games))
         if not recs:
             c = slate.user_config()
-            return ui.div(ui.div(ui.h4("No bets clear the bar right now"),
-                                 ui.p(f"Nothing beats the sharp price by the minimum edge (NFL {c['min_edge']['nfl']:.0%}, "
-                                      f"soccer {c['min_edge']['soccer']:.0%}). That's normal. The model's best bet on "
-                                      "every game is listed below anyway."), class_="empty"), checks, every)
+            return ui.div(ui.div(ui.h4("No new bets on this run" if earlier else "No bets clear the bar right now"),
+                                 ui.p(f"Nothing new beats the sharp price by the minimum edge (NFL "
+                                      f"{c['min_edge']['nfl']:.0%}, soccer {c['min_edge']['soccer']:.0%}). That's normal. "
+                                      + ("Bets found on earlier runs that are still open are listed below. " if earlier
+                                         else "") + "The model's best bet on every game is listed below anyway."),
+                                 class_="empty"), checks, every)
         cards = []
         for p in recs:
             is_new = engine._key(p) in r.new_ids
@@ -1881,9 +1938,9 @@ def server(input, output, session):
             ui.input_switch("cloud_on", "Run on GitHub (works with the PC off)", value=on),
             ui.div("Run model and Update scores start the run on GitHub and copy the results here. " if on else
                    "Run model and Update scores run on this PC, and those results stay on this PC. ",
-                   "GitHub also runs by itself (the model every 2 hours and more often before kickoffs, scores every "
-                   "15 minutes), though it skips many scheduled runs; the phone page starts one itself when its "
-                   "prices are old before a game. ",
+                   "GitHub also runs by itself (the model every 2 hours, and about every 20 minutes in the 6 hours "
+                   "before kickoffs as each run lines up the next; scores every 15 minutes); the phone page starts one "
+                   "itself when its prices are old before a game. ",
                    ui.tags.a("Open the phone page", href=url, target="_blank") if url else None, class_="note"))
 
     @reactive.effect

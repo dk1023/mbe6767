@@ -330,10 +330,12 @@ def _prune_db(con: sqlite3.Connection) -> None:
     now, day = time.time(), 86400.0
     con.execute("DELETE FROM api_cache WHERE key LIKE 'af:%' OR key LIKE 'oddsapi:%' OR key LIKE 'snapshot:%'")
     con.execute("DELETE FROM api_cache WHERE (key LIKE 'espn:%' OR key LIKE 'fotmob:%' OR key LIKE 'openmeteo:%' OR "
-                "(key LIKE 'kalshi:%' AND key NOT LIKE 'kalshi:ev:%' AND key NOT LIKE 'kalshi:close:%')) AND saved < ?",
+                "(key LIKE 'kalshi:%' AND key NOT LIKE 'kalshi:ev:%' AND key NOT LIKE 'kalshi:close:%') OR "
+                "(key LIKE 'pmus:%' AND key NOT LIKE 'pmus:close:%' AND key NOT LIKE 'pmus:long:%')) AND saved < ?",
                 (now - 0.25 * day,))
+    # game simulations are keyed by their inputs, which change every run: older ones are never read again
     con.execute("DELETE FROM api_cache WHERE (key LIKE 'sim:%' AND saved < ?) OR (key LIKE 'kalshi:ev:%' AND saved < ?)",
-                (now - 60 * day, now - 30 * day))
+                (now - 3 * day, now - 30 * day))
     con.execute("DELETE FROM injuries WHERE snap_at < ?", ((datetime.now() - timedelta(days=21)).strftime("%Y-%m-%d"),))
     con.execute("DELETE FROM api_calls WHERE day < ?",
                 ((datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d"),))

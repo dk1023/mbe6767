@@ -409,6 +409,9 @@ table.props td .kchip { margin-right: 2px; }
 
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 20px; padding: 16px 18px 14px;
   box-shadow: var(--shadow-1); }
+.earlier:not(.all) tr.more { display: none; }
+.morebtn { display: block; width: 100%; margin: 8px 0 2px; padding: 9px 12px; border: 1px solid var(--line-2);
+  border-radius: 12px; background: transparent; color: var(--ink); font-weight: 700; font-size: .82rem; cursor: pointer; }
 
 /* ================================================================== bets */
 .bm-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; margin-bottom: 6px; }

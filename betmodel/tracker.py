@@ -1,7 +1,7 @@
 """The Pick tracker: only the bets that cleared your edge (recommended, plus any you log yourself).
 
 Shown the same way in the PC app and on the phone page: the record, profit and ROI, whether the prices beat
-Kalshi's closing price (the real test of an edge), the bets still open, and every settled one. The model's
+the exchanges' closing prices (the real test of an edge), the bets still open, and every settled one. The model's
 leans and least-bad bets aren't here (they aren't expected to profit); they're on the Results page.
 """
 from __future__ import annotations
@@ -29,11 +29,12 @@ def _money(x: float) -> str:
 
 
 def _clv_src(x: dict):
-    """(closing-line value, 'Kalshi' | 'close') for one bet: vs Kalshi's last pre-kickoff price when graded, else
-    the free closing line (prices only: a spread's CLV in points isn't comparable). (None, '') when not known yet."""
+    """(closing-line value, 'exchanges' | 'close') for one bet: vs the exchanges' last pre-kickoff prices (Kalshi's
+    and Polymarket's) when graded, else the free closing line (prices only: a spread's CLV in points isn't
+    comparable). (None, '') when not known yet."""
     k = x.get("kclv")
     if k is not None and pd.notna(k):
-        return float(k), "Kalshi"
+        return float(k), "exchanges"
     c = x.get("clv")
     if c is not None and pd.notna(c) and x["market"] in ("1X2", "OU25", "ML"):
         return float(c), "close"
@@ -66,7 +67,7 @@ def _prop_kpi(d: pd.DataFrame, unit: float, kpi):
     if not s["n"]:
         return kpi("Player props", "-", f"{s['open']} open, none settled yet")
     rec = f"{s['w']}-{s['l']}" + (f"-{s['p']}" if s["p"] else "")
-    clv = f" · CLV {s['clv']:+.1%}" if s["clv"] is not None else ""
+    clv = f" · CLV {O.spct(s['clv'])}" if s["clv"] is not None else ""
     return kpi("Player props", rec, f"{_money(s['pnl'])} ({s['pnl'] / unit:+.1f}u){clv}",
                tone="pos" if s["pnl"] >= 0 else "neg")
 
@@ -109,22 +110,23 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
         kpi("Profit", _money(st["pnl"]) if st["n"] else "-",
             f"{st['pnl'] / unit:+.1f} units of ${unit:g}" if st["n"] else "nothing settled yet",
             tone=("pos" if st["pnl"] >= 0 else "neg") if st["n"] else None),
-        kpi("ROI", f"{st['roi']:+.1%}" if st["roi"] is not None else "-",
+        kpi("ROI", O.spct(st["roi"]) if st["roi"] is not None else "-",
             f"on ${st['staked']:,.2f} staked" if st["n"] else ""),
         kpi("Beat the closing price", f"{st['beat']} of {st['n_clv']}" if st["n_clv"] else "-",
-            (f"average CLV {st['clv']:+.1%} against the closing price" if st["n_clv"] else
-             "shown after kickoff: did your price beat Kalshi's last one?"),
+            (f"average CLV {O.spct(st['clv'])} against the closing price" if st["n_clv"] else
+             "shown after kickoff: did your price beat the exchanges' last one?"),
             tone=("pos" if st["clv"] >= 0 else "neg") if st["n_clv"] else None),
         kpi("Open now", str(st["open"]), f"${st['open_stake']:,.2f} riding" if st["open"] else "none right now"),
         _prop_kpi(d, unit, kpi),
         class_="rkpis")
     intro = tags.div(
-        "Only bets that cleared your edge are tracked here: a DraftKings price that beats Kalshi's sharp no-vig price "
-        f"by at least {edge_txt}, with the model agreeing, no longshots and a tight Kalshi market. NFL player props "
-        "count too: DraftKings' prop price against Kalshi's price for the same player (with Kalshi's over bias taken "
-        "out). Every run checks every price (every 2 hours, more often in the 6 hours before kickoffs, and whenever "
-        "the phone page refreshes itself), so new ones appear here and under Bets to take as soon as they're found. "
-        "Expect only a few a week: DraftKings' margin is built into its prices.",
+        "Only bets that cleared your edge are tracked here: a price at DraftKings, Kalshi or Polymarket (fee included) "
+        f"that beats the sharp price - the exchanges' mid prices, no vig - by at least {edge_txt}, with no veto from "
+        "the model, no longshots and tight exchange quotes. NFL player props count too: the prop's price against "
+        "Kalshi's and Polymarket's prices for the same player and number (their over bias taken out). Every run checks "
+        "every price (every 2 hours, more often in the 6 hours before kickoffs, and whenever the phone page refreshes "
+        "itself), so new ones appear here and under Bets to take as soon as they're found. Expect only a few a week: "
+        "the books' margin is built into their prices.",
         class_="note")
 
     gi = _game_index(games)
@@ -151,9 +153,10 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
                 cell("Date", pd.Timestamp(x["game_date"]).strftime("%a %d %b")), game, bet, stake,
                 cell("Result", tags.span(res, class_=f"res {x['status']}"),
                      tags.small(_money(x["pnl"]) if pd.notna(x.get("pnl")) else "")),
-                cell("CLV", f"{c:+.1%}" if c is not None else "-",
+                cell("CLV", O.spct(c) if c is not None else "-",
                      tags.small((("beat " if c > 0 else "worse than ")
-                                 + ("Kalshi's close" if src == "Kalshi" else "the close")) if c is not None else "")),
+                                 + ("the exchanges' close" if src == "exchanges" else "the books' close"))
+                                if c is not None else "")),
                 cell("Final", x.get("score") or "-"),
                 class_=f"rrow {x['status']}"))
 
@@ -172,11 +175,12 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
         tags.div(tags.h4("Settled"), tags.div(
             tags.span(rec, class_="big"),
             tags.span(_money(st["pnl"]), class_="pos" if st["pnl"] >= 0 else "neg") if st["n"] else None,
-            tags.span(f"ROI {st['roi']:+.1%}") if st["roi"] is not None else None, class_="srec"), class_="shead"),
+            tags.span(f"ROI {O.spct(st['roi'])}") if st["roi"] is not None else None, class_="srec"), class_="shead"),
         table(["Date", "Game", "Bet", "Stake", "Result", "CLV", "Final"], done_rows)
         if done_rows else tags.div("Nothing settled yet.", class_="note"),
         tags.div(HTML("<b>CLV</b> (closing-line value) is what your price was worth against the last price before "
-                      "kickoff: Kalshi's, or the books' closing line when Kalshi had none. Wins and losses on a few "
+                      "kickoff: the exchanges' (Kalshi's and Polymarket's, averaged where both had one), or the "
+                      "books' closing line when neither did. Wins and losses on a few "
                       "dozen bets are mostly luck; prices that keep beating the close are the sign the edge is real."),
                  class_="note"),
         class_="rsec")

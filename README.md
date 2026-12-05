@@ -421,9 +421,13 @@ a `"prop_rules"` entry in config.json):
 Most DraftKings props sit 5-10% below Kalshi's price (that's its margin on props), so expect only a few a
 week, mostly in the days before Sunday when both have posted. Each game page lists its best prop prices
 against Kalshi's, with the reason any of them isn't a bet. Props are graded from ESPN's box score once the
-game is final (a player who didn't play is void) and checked against Kalshi's last price before kickoff
-(CLV). They count in the Pick tracker's record, with their own "Player props" tile. Every prop price
-within 5% of Kalshi's is logged with its edge, so which prop edges beat Kalshi's close can be checked later.
+game is final (a player who didn't play is void) and checked against the exchanges' last prices before
+kickoff (CLV: Kalshi's and Polymarket's, mixed as when priced). They count in the Pick tracker's record, with
+their own "Player props" tile. Every prop price near the exchanges' is logged with its edge, so which prop
+edges beat the close can be checked later. A closing price whose request fails (Kalshi rate-limits bursts) is
+tried again on later runs for up to 3 days, instead of being saved as unknown. A recommended prop that a
+later run can't price again (DraftKings' prop prices come from the PC) stays under Bets to take, in "Still
+open from earlier runs", until its game starts.
 Turn props off with `"props": false` in config.json.
 
 **Polymarket's props.** Polymarket US lists the same "X+" ladders as Kalshi for passing, rushing, receiving and
@@ -662,6 +666,10 @@ and `picks report|settle|export|delete --id N` are also available. Add `--log` t
 
 - ESPN and FotMob are unofficial public feeds: free and live, but they can change without notice. If one
   breaks, the run continues without it and says so in the notes.
+- **Since early December 2026 FotMob refuses all automated requests (HTTP 401)**, from GitHub and from the PC
+  alike, and OddSea doesn't try to get around that. Until it's back (or another source replaces it), soccer
+  lineups and absences aren't known outside the Premier League (FPL still covers its injuries); each soccer game
+  page says so, and the exchanges' prices, which do reflect lineup news, carry the soccer bets.
 - Outside the Premier League, FotMob gives no positions or minutes for injured players, so their
   importance is estimated from market value relative to the team's average starter.
 - Soccer injury effects are a heuristic. NFL injury effects are fitted, but small.
