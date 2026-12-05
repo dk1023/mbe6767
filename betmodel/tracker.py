@@ -136,7 +136,7 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
         return tags.td(tags.span(*content, class_="cv"), **{"data-label": label})
 
     for x in recs:
-        edge = f"{x['edge']:+.1%}" if pd.notna(x.get("edge")) else "-"
+        edge = f"{O.spct(x['edge'])}" if pd.notna(x.get("edge")) else "-"
         bet = cell("Bet", tags.b(engine.describe_bet(x)),
                    tags.small(f"{_amer(x['odds'])} at {BOOK_NAMES.get(x['book'], x['book'] or '?')} · edge {edge}"))
         stake = cell("Stake", f"${x['stake']:,.2f}", tags.small(f"{x['stake'] / unit:g}u"))

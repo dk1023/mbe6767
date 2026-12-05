@@ -13,7 +13,7 @@ from pathlib import Path
 import pandas as pd
 from htmltools import HTML, tags
 
-from . import app as A, db, engine, slate, theme as T
+from . import app as A, db, engine, odds as O, slate, theme as T
 
 OUT = Path(__file__).resolve().parent.parent / "snapshot" / "index.html"
 # styles: theme.T.CSS (the same stylesheet as the app, including the phone-page app bar)
@@ -555,7 +555,7 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
             tags.div(A.prices_line(gd, p), class_="note") if gd and A.prices_line(gd, p) else None,
             tags.div(f"{units:g}u  -  ${units * unit:,.2f}", class_="stake"),
             tags.div(tags.b("Why: "), wtxt, class_="why") if wtxt else None,
-            tags.div(HTML(f"Edge <b>{p['edge']:+.1%}</b> - fair price {A.amer(1 / p['model_prob'])}; only bet at "
+            tags.div(HTML(f"Edge <b>{O.spct(p['edge'])}</b> - fair price {A.amer(1 / p['model_prob'])}; only bet at "
                           f"{A.amer(p['odds'])} or better" + ("<br><u>Open game page</u>" if gi is not None else "")),
                      class_="note"),
             class_=f"bm-card {p['sport']}", onclick=f"openGame({gi})" if gi is not None else None))

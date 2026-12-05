@@ -43,7 +43,7 @@ def ev_span(ev):
         return ui.span("-")
     if abs(ev) < 0.0005:  # not '-0.0%'
         return ui.span("0.0%", class_="ev-neg")
-    return ui.span(f"{ev:+.1%}", class_="ev-pos" if ev > 0 else "ev-neg")
+    return ui.span(f"{O.spct(ev)}", class_="ev-pos" if ev > 0 else "ev-neg")
 
 
 SHARP_ONLY = ("kalshi", "polymarket")  # the exchanges' mid prices: the sharp reference, not prices you can bet
@@ -268,7 +268,7 @@ def game_card(i, d, active, onclick=None):
     show_score = st in ("in", "post")
     top = [ui.span(ui.span(COMP_NAMES.get(d["comp"], d["comp"]), class_="compchip"), " ", status(d))]
     if d.get("pick"):
-        top.append(ui.span(f"VALUE {d['best']['edge']:+.1%}", class_="vbadge"))
+        top.append(ui.span(f"VALUE {O.spct(d['best']['edge'])}", class_="vbadge"))
     loser = None  # dim the beaten side once it's final
     if st == "post":
         try:
@@ -537,7 +537,7 @@ def _why_text(d, b, kind) -> str:
         pw = b.get("p_win") if b.get("p_win") is not None else b["model_prob"]
         return (f"{BOOKS[b['book']]} sells {bet} at {price} with its fee included, which needs {need:.0%}. "
                 f"{VENUE_OTHERS[b['book']]} put it at {b['p_win_mkt']:.0%} (an exchange's own price "
-                f"never checks itself); with the model blended in, {pw:.0%}: edge {b['edge']:+.1%}.")
+                f"never checks itself); with the model blended in, {pw:.0%}: edge {O.spct(b['edge'])}.")
     oa = d.get("ou_alt") or {}
     if (d.get("sport") == "soccer" and b.get("market") == "OU25" and b.get("line") is not None and oa.get("line")
             is not None and abs(float(b["line"]) - float(oa["line"])) < 1e-9 and oa.get("p_fair") is not None):
@@ -546,7 +546,7 @@ def _why_text(d, b, kind) -> str:
         pk_, pm_, pf_ = fl(oa["p_mkt"]), fl(oa.get("p_model")), fl(oa["p_fair"])
         mod = f", the model alone {pm_:.0%} (it expects {d['xg'][0] + d['xg'][1]:.1f} goals)" if pm_ is not None else ""
         return (f"{bet}: the exchanges' own {float(oa['line']):g}-goal prices say {pk_:.0%}{mod}. {price} needs "
-                f"{need:.0%}; blended {pf_:.0%}: edge {b['edge']:+.1%}.")
+                f"{need:.0%}; blended {pf_:.0%}: edge {O.spct(b['edge'])}.")
     v = PK.bet_views(d, b)
     if v is None:
         return ""
@@ -563,7 +563,7 @@ def _why_text(d, b, kind) -> str:
     if kind == "neg":
         return (f"The model's most likely outcome: {bet} {m_:.0%} by the model alone{books_txt}{pts}. "
                 f"{price} needs {need:.0%}; blended with the sharp market it's {v['fair']:.0%}, so there's no value "
-                f"(expected {v['ev']:+.1%} per bet).")
+                f"(expected {O.spct(v['ev'])} per bet).")
     if k_ is not None and abs(m_ - k_) < 0.015:
         sharp = [o for o in PK.options(d) if o["book"] in ("pinnacle", "betfair_ex_eu") and o["market"] == b["market"]
                  and str(o["selection"]) == str(b["selection"])]
@@ -573,9 +573,9 @@ def _why_text(d, b, kind) -> str:
             sh = f"; the sharp price is {engine.describe_bet({**o, 'home': d['home'], 'away': d['away']})} {amer(o['odds'])}"
         return (f"The model agrees with the books ({m_:.0%} vs {k_:.0%}), so the edge is the price: "
                 f"{BOOKS.get(b['book'], b['book'])} has {bet} {price}{sh}. Blended chance {v['fair']:.0%} vs "
-                f"{need:.0%} needed: edge {b['edge']:+.1%}.")
+                f"{need:.0%} needed: edge {O.spct(b['edge'])}.")
     return (f"{bet}: model alone {m_:.0%}{books_txt}{pts}. {price} needs {need:.0%}; blended chance "
-            f"{v['fair']:.0%}: edge {b['edge']:+.1%}.")
+            f"{v['fair']:.0%}: edge {O.spct(b['edge'])}.")
 
 
 def best_bet(d, cfg=None):
@@ -761,7 +761,7 @@ def reco_box(d, unit):
                              class_="barlabel"),
                       ui.div(f"{bb['bet']}  {bb['price']}", class_="b"),
                       ui.div(f"at {bb['book']}{bb.get('venue_price') or ''}  -  model gives it {bb['prob']:.1%} "
-                             f"(fair price {bb['fair']})  -  edge {bb['edge']:+.1%}"),
+                             f"(fair price {bb['fair']})  -  edge {O.spct(bb['edge'])}"),
                       ui.div(bb["prices"], class_="note") if bb.get("prices") else None,
                       ui.div(ui.tags.b("Why: "), bb["why"], class_="why") if bb.get("why") else None,
                       ui.div(why, class_="note"), class_=f"reco lean-box {bb['kind']}")
@@ -770,7 +770,7 @@ def reco_box(d, unit):
     return ui.div(ui.div("Recommended bet", class_="barlabel"),
                   ui.div(f"{engine.describe_bet({**b, 'home': d['home'], 'away': d['away']})}  {amer(b['odds'])}", class_="b"),
                   ui.div(f"at {BOOKS.get(b['book'], b['book'])}{venue_price(b)}  -  {units:g}u (${units * unit:,.2f})  -  "
-                         f"edge {b['edge']:+.1%}"),
+                         f"edge {O.spct(b['edge'])}"),
                   ui.div(ui.tags.b("Why: "), wtxt, class_="why") if wtxt else None,
                   ui.div(prices_line(d, b), class_="note") if prices_line(d, b) else None,
                   ui.div(f"Fair price {amer(1 / b['model_prob'])}; only bet at {amer(b['odds'])} or better.", class_="note"),
@@ -1101,7 +1101,7 @@ def _board_row(x, bets, checks):
         ui.tags.td(*dk_txt, style="white-space:nowrap"),
         ui.tags.td(ui.span(s["side"], class_="kchip lean"), ui.tags.b(f" {s['chance']:.0%} "), tag,
                    ui.tags.small(f"fair {amer(1 / max(s['chance'], 1e-9))} · {sims}"),
-                   ui.tags.small((ex + (f" · value {s['value']:+.1%}" if s["value"] is not None else ""))
+                   ui.tags.small((ex + (f" · value {O.spct(s['value'])}" if s["value"] is not None else ""))
                                  if ex else "no exchange price")))
 
 
@@ -1134,7 +1134,7 @@ def sim_picks_block(games):
         body.append(ui.tags.tr(ui.tags.td(f"{d['away']} @ {d['home']}", ui.tags.small(when(d))),
                                ui.tags.td(ui.span("SIM PICK", class_="kchip lean"), " ", ui.tags.b(what),
                                           ui.tags.small(f"sim {s['chance']:.0%} · {exs}")),
-                               ui.tags.td(amer(s["dk"]), ui.tags.small(f"value {v:+.1%}"))))
+                               ui.tags.td(amer(s["dk"]), ui.tags.small(f"value {O.spct(v)}"))))
     return ui.div(ui.h6("Sim picks: player props the simulation and the exchanges both like"), ui.tags.table(
         ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Game", "Pick", "DraftKings")])),
         ui.tags.tbody(*body), class_="bk"),
@@ -1370,7 +1370,7 @@ def soccer_props_board(d):
         sim = (f"sim {r['p_sim']:.0%} · fair {amer(1 / max(r['p_sim'], 1e-9))}" + (f" · {r['lam']:.2f} xG"
                                                                                    if r.get("lam") else "")
                if r.get("p_sim") is not None else "sim: not enough minutes")
-        kal = (f"Kalshi {r['kal']:.0%} · value {r['edge']:+.1%}" if r.get("kal") is not None else "Kalshi: not open")
+        kal = (f"Kalshi {r['kal']:.0%} · value {O.spct(r['edge'])}" if r.get("kal") is not None else "Kalshi: not open")
         mins = (f" · ~{r['mins']:.0f} min" + (f" ({r['lineup']} XI)" if r.get("lineup") else "")
                 if r.get("mins") is not None else "")
         return ui.tags.tr(ui.tags.td(ui.tags.b(r["player"]),
@@ -1788,7 +1788,7 @@ def server(input, output, session):
                 ui.div(prices_line(gd, p), class_="note") if gd and prices_line(gd, p) else None,
                 ui.div(f"{units:g}u  -  ${units * unit:,.2f}", class_="stake"),
                 ui.div(ui.tags.b("Why: "), wtxt, class_="why") if wtxt else None,
-                ui.div(ui.HTML(f"Edge <b>{p['edge']:+.1%}</b> - {src} {p['model_prob']:.1%} vs price {1 / p['odds']:.1%}"
+                ui.div(ui.HTML(f"Edge <b>{O.spct(p['edge'])}</b> - {src} {p['model_prob']:.1%} vs price {1 / p['odds']:.1%}"
                                f"<br>Fair price {amer(1 / p['model_prob'])}; only bet at {amer(p['odds'])} or better"
                                f"<br><u>Open game page</u>"), class_="note"),
                 class_=f"bm-card {p['sport']}",
