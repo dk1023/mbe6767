@@ -46,14 +46,17 @@ DEFAULTS = {"bankroll": 1000, "unit": 10, "kelly_fraction": 0.25, "max_stake_pct
 def user_config() -> dict:
     """Defaults, then settings.json (unit, bankroll, edges... no keys; the GitHub runs read it too),
     then config.json (this PC's own file, which also holds the keys)."""
-    c = dict(DEFAULTS)
+    c = json.loads(json.dumps(DEFAULTS))  # a copy (nested settings included)
     for name in ("settings.json", "config.json"):
         p = ROOT / name
         if p.exists():
             try:
-                c.update(json.loads(p.read_text(encoding="utf-8-sig")))
+                got = json.loads(p.read_text(encoding="utf-8-sig"))
             except ValueError as e:
                 print(f"  ! {name} could not be read ({e}); using the other settings")
+                continue
+            for k, v in got.items():  # nested settings merge: {"min_edge": {"nfl": 0.04}} keeps soccer's default
+                c[k] = {**c[k], **v} if isinstance(c.get(k), dict) and isinstance(v, dict) else v
     return c
 
 
@@ -89,7 +92,10 @@ def live_prices(comp: str, resolve, cfg: dict) -> dict:
 
 
 def pick_rules(cfg: dict) -> dict:
-    r = {**PICK_RULES, **(cfg.get("pick_rules") or {})}
+    user = cfg.get("pick_rules") or {}
+    r = {**PICK_RULES, **user}
+    if isinstance(user.get("max_odds"), dict):  # {"max_odds": {"nfl": 3.5}} keeps soccer's cap
+        r["max_odds"] = {**PICK_RULES["max_odds"], **user["max_odds"]}
     if not isinstance(r["max_odds"], dict):
         r["max_odds"] = {"nfl": r["max_odds"], "soccer": r["max_odds"]}
     return r
@@ -99,7 +105,10 @@ def block_reason(sport: str, o: dict, cfg: dict) -> str:
     """Why an offer can't be a RECOMMENDED bet ('' if it can). o needs: odds, edge (blended chance),
     edge_mkt (sharp books alone, None if no sharp price), p_win / p_win_mkt (pushes left out), stale."""
     r = pick_rules(cfg)
-    me = cfg["min_edge"][sport]
+    me = (cfg.get("min_edge") or {}).get(sport, DEFAULTS["min_edge"][sport])
+    nums = [o.get("edge"), o.get("odds")] + [o.get(k) for k in ("edge_mkt", "p_win", "p_win_mkt") if o.get(k) is not None]
+    if any(v is None or not np.isfinite(float(v)) for v in nums):  # NaN passes every '<' check below
+        return "a price or chance couldn't be worked out"
     if o["edge"] < me:
         return "below your minimum edge"
     if o.get("book") not in odds_api.BETTABLE:
@@ -268,11 +277,14 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                 g["kalshi"] = rec["kalshi"]
             if rec.get("pm"):
                 g["pm"] = rec["pm"]
-            # the sharp price: Pinnacle / Betfair, else Kalshi's and Polymarket's mid prices averaged
+            # the sharp price: Pinnacle / Betfair, else Kalshi's and Polymarket's mid prices averaged. Only these
+            # live prices count as the sharp price for a bet (sharp_live); football-data's Betfair / average odds
+            # are a snapshot from its last update, kept for the prediction but never to check a price against
             rs = [(b, v) for b, v in odds_api.refs(rec["h2h"]) if all(s in v for s in "HDA")]
             if rs:
                 g["sharp"]["1X2"] = list(1 / np.mean([O.devig([v[s] for s in "HDA"], "shin") for _, v in rs], axis=0))
                 g.setdefault("sharp_book", {})["h2h"] = "+".join(b for b, _ in rs)
+                g.setdefault("sharp_live", set()).add("1X2")
             ov, un = odds_api.best_bettable(rec["totals"], "OVER", 2.5), odds_api.best_bettable(rec["totals"], "UNDER", 2.5)
             if ov and un:
                 g["book"]["OU25"] = (f"{ov[1]}/{un[1]}", [ov[0], un[0]], [ov[1], un[1]])
@@ -281,6 +293,7 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                 po_ = float(np.mean([O.devig([v["OVER"][1], v["UNDER"][1]], "shin")[0] for _, v in rs]))
                 g["sharp"]["OU25"] = [1 / po_, 1 / (1 - po_)]
                 g.setdefault("sharp_book", {})["totals"] = "+".join(b for b, _ in rs)
+                g.setdefault("sharp_live", set()).add("OU25")
             # every place to bet, each price on its own (the best price can fail a check another venue passes)
             g["bet1x2"] = {b: [v[s] for s in "HDA"] for b, v in rec["h2h"].items()
                            if b in odds_api.BETTABLE and all(s in v for s in "HDA")}
@@ -333,7 +346,7 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                 return None
             pf = float(p[i] if market == "1X2" else (po if i == 0 else 1 - po))
             pmk = pk if market == "1X2" else pok
-            pmk = None if pmk is None else float(pmk[i])
+            pmk = None if pmk is None or market not in g.get("sharp_live", ()) else float(pmk[i])
             venue = freeodds.EXCHANGES.get(book)
             if venue and g.get("rec"):  # an exchange's own price: checked against the OTHER venues, never itself
                 ref = freeodds.ref_probs(g["rec"], market, s, None if market == "1X2" else 2.5, venue)
@@ -490,7 +503,8 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         t_bet = float(sum(v for k, v in parts.items() if k in situations.BET_FACTORS))  # rain + wind only
         ih, ia = m.game_injuries(r, "home"), m.game_injuries(r, "away")
         mu, tau = m.expected(r.home_team, r.away_team, r.neutral,
-                             (r.home_rest - r.away_rest) if pd.notna(r.home_rest) else 0, r.home_backup, r.away_backup,
+                             (r.home_rest - r.away_rest) if pd.notna(r.home_rest) and pd.notna(r.away_rest) else 0,
+                             r.home_backup, r.away_backup,
                              home_qb=r.home_qb_id, away_qb=r.away_qb_id, inj_home=ih, inj_away=ia,
                              roof=roof, wind=wind)
         inj_pts = m.injury_points(ih, ia)
@@ -506,15 +520,18 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
             oo = O.parse_odds(r.over_odds) if pd.notna(r.over_odds) else 1.909
             uo = O.parse_odds(r.under_odds) if pd.notna(r.under_odds) else 1.909
             mkt_tau = m.tau_from_market(r.total_line, O.devig([oo, uo], "mult")[0])
+        # which sharp numbers are live (an exchange / sharp book now): nflverse's consensus line is a daily snapshot,
+        # kept for the prediction but never the price a bet is checked against (a bet needs a live sharp price)
+        mu_live = tau_live = ml_live = False
         if lv:  # the sharp price (Pinnacle; free: Kalshi's and Polymarket's mid prices averaged) overrides consensus
             mus = [m.mu_from_market(v["H"][0], O.devig([v["H"][1], v["A"][1]], "mult")[0])
                    for _, v in odds_api.refs(lv["spreads"]) if "H" in v and "A" in v]
             if mus:
-                mkt_mu = float(np.mean(mus))
+                mkt_mu, mu_live = float(np.mean(mus)), True
             taus = [m.tau_from_market(v["OVER"][0], O.devig([v["OVER"][1], v["UNDER"][1]], "mult")[0])
                     for _, v in odds_api.refs(lv["totals"]) if "OVER" in v and "UNDER" in v]
             if taus:
-                mkt_tau = float(np.mean(taus))
+                mkt_tau, tau_live = float(np.mean(taus)), True
             for b in odds_api.BETTABLE:
                 for s, v in lv["spreads"].get(b, {}).items():
                     offers.append(("SPREAD", s, v[0], v[1], b))
@@ -542,7 +559,7 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         if lv:
             shs = [O.devig([v["H"], v["A"]], "shin")[0] for _, v in odds_api.refs(lv["h2h"]) if "H" in v and "A" in v]
             if shs:
-                ml_ref = float(np.mean(shs))
+                ml_ref, ml_live = float(np.mean(shs)), True
         if ml_ref is None and pd.notna(r.home_moneyline) and pd.notna(r.away_moneyline):
             ml_ref = O.devig([O.parse_odds(r.home_moneyline), O.parse_odds(r.away_moneyline)], "shin")[0]
         pm = m.win_prob(mu)
@@ -576,12 +593,15 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
                 f = (hw, 0.0, hl) if s == "H" else (hl, 0.0, hw)
                 k = None if ml_ref is None else ((ml_ref, 0.0, 1 - ml_ref) if s == "H" else (1 - ml_ref, 0.0, ml_ref))
             venue = freeodds.EXCHANGES.get(book)
+            live_k = mu_live if mkt == "SPREAD" else tau_live if mkt == "TOTAL" else ml_live
             if not venue and lv and mkt in ("SPREAD", "TOTAL") and not (mkt == "TOTAL" and k_adj):
                 # DraftKings' line priced by the exchanges at that exact line (pushes on whole numbers included),
                 # rather than converted from their main line through the margin / total shape
                 kl = freeodds.ladder_chances(lv, mkt, s, line)
                 if kl is not None:
-                    k = kl
+                    k, live_k = kl, True
+            if not venue and not live_k:
+                k = None  # only nflverse's consensus (not live): no sharp price to check this one against
             if venue and lv:  # an exchange's own price: checked against the OTHER venues at its line, never itself
                 k = None
                 ref = freeodds.ref_probs(lv, mkt, s, line, venue)

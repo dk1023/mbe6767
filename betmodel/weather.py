@@ -209,9 +209,19 @@ def open_air(roof) -> bool:
     return isinstance(roof, str) and roof in ("outdoors", "open")
 
 
-def _hourly(team: str) -> dict | None:
+def _ttl(kickoff_utc) -> float:
+    """Hours a saved forecast is reused: 3, but 1 from 6 hours before kickoff, when the runs come every half hour
+    and the forecast for the game's hours is firming up (it's free, so a fresh one costs nothing)."""
+    try:
+        left = (pd.Timestamp(kickoff_utc) - pd.Timestamp.now(tz="UTC").tz_localize(None)).total_seconds() / 3600
+    except (TypeError, ValueError):
+        return 3
+    return 1 if left <= 6 else 3
+
+
+def _hourly(team: str, ttl_h: float = 3) -> dict | None:
     key = f"openmeteo:2:{team}"
-    hit = db.cache_get(key, 3)
+    hit = db.cache_get(key, ttl_h)
     if hit is not None:
         return hit
     lat, lon = STADIUMS[team]
@@ -231,7 +241,7 @@ def kickoff_weather(home: str, kickoff_utc: pd.Timestamp, roof, neutral: bool = 
     if neutral or not open_air(roof) or home not in STADIUMS or kickoff_utc is None or pd.isna(kickoff_utc):
         return out
     try:
-        h = _hourly(home)
+        h = _hourly(home, _ttl(kickoff_utc))
     except Exception as e:
         print(f"  ! weather for {home}: {e}")
         return out
@@ -250,7 +260,7 @@ def kickoff_wind(home: str, kickoff_utc: pd.Timestamp, roof, neutral: bool = Fal
     if neutral or not open_air(roof) or home not in STADIUMS or kickoff_utc is None or pd.isna(kickoff_utc):
         return None, None
     try:
-        h = _hourly(home)
+        h = _hourly(home, _ttl(kickoff_utc))
     except Exception as e:
         print(f"  ! weather for {home}: {e}")
         return None, None

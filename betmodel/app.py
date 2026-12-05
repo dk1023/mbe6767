@@ -126,6 +126,25 @@ def venue_price(b) -> str:
     return f" (buy at {cs}¢ or less; the odds include the fee)"
 
 
+def tracked_note(p: dict, t: dict | None) -> str:
+    """'Tracked at Over 45.5, -110 at DraftKings (logged on an earlier run)' when the bet logged earlier has another
+    line, price or venue than this card shows now; '' when it's the same bet at the same price."""
+    def num(x):
+        try:
+            x = float(x)
+        except (TypeError, ValueError):
+            return None
+        return x if np.isfinite(x) else None
+    if not t:
+        return ""
+    lp, lt = num(p.get("line")), num(t.get("line"))
+    same_line = lp == lt or (lp is not None and lt is not None and abs(lp - lt) < 1e-9)
+    if same_line and amer(num(p.get("odds"))) == amer(num(t.get("odds"))) and p.get("book") == t.get("book"):
+        return ""
+    return (f"Tracked at {engine.describe_bet(t)}, {amer(num(t.get('odds')))} at {BOOKS.get(t.get('book'), t.get('book'))} "
+            "(logged on an earlier run; the record grades that bet)")
+
+
 def venue_prices(d, b) -> list[tuple[str, float]]:
     """The same bet (market, side, line) at each place you bet - DraftKings, Kalshi, Polymarket - as
     [(book, decimal odds)], best price first. Only venues with that exact line count."""
@@ -722,8 +741,8 @@ def all_bets_table(games, onclick_for, unit, ran_at=None):
                "skipped. Logged and tracked. LEAN = the best-value side that didn't pass those checks: small stake at "
                "most. LEAST-BAD = no price has value, so this is "
                "the outcome the model thinks is most likely to happen (often a favourite at a short price). Edges this "
-               "small are mostly noise. Leans and least-bad bets are tracked at 0.5u in "
-               "their own section of the Pick tracker, apart from the RECOMMENDED record.",
+               "small are mostly noise. Leans and least-bad bets are tracked at 0.5u on the "
+               "Results page, kept apart from the RECOMMENDED record in the Pick tracker.",
                class_="note"), class_="sect panel")
 
 
@@ -784,8 +803,12 @@ def verdict_nfl(d):
             txt += (" Model was closer." if me < be - 0.25 else " Books were closer." if be < me - 0.25 else " Both equally close.")
             if abs(d["mu_model"] - mk) >= 1:
                 lean_home = d["mu_model"] > mk
-                won = (act - mk > 0) == lean_home
-                txt += f" Model lean ({d['home'] if lean_home else d['away']} vs the line) {'won' if won else 'lost'}."
+                who = d["home"] if lean_home else d["away"]
+                if abs(act - mk) < 1e-9:  # landed exactly on the line: a push, neither won nor lost
+                    txt += f" Model lean ({who} vs the line) pushed."
+                else:
+                    won = (act - mk > 0) == lean_home
+                    txt += f" Model lean ({who} vs the line) {'won' if won else 'lost'}."
     return ui.div(txt, class_="verdict")
 
 
@@ -1495,7 +1518,7 @@ app_ui = ui.page_navbar(
     ui.nav_control(ui.input_action_button("upd", "Update scores (free)", class_="btn-upd",
                                           title="ESPN only - no Odds API credits")),
     ui.nav_control(ui.input_action_button("run", "Run model", class_="btn-run",
-                                          title="Full re-price - free: DraftKings via ESPN, sharp prices via Kalshi")),
+                                          title="Full re-price - free: DraftKings via ESPN, sharp prices via Kalshi and Polymarket")),
     id="nav",
     title=T.brand(),
     window_title=T.APP_NAME,
@@ -1686,8 +1709,8 @@ def server(input, output, session):
         r = result()
         if r is None:
             return ui.div(ui.h4("Ready when you are"),
-                          ui.p("Press Run model. In about a minute it pulls DraftKings' lines (via ESPN) and sharp "
-                               "prices from Kalshi, injuries and lineups from ESPN and FotMob, and prices every game. "
+                          ui.p("Press Run model. In about a minute it pulls DraftKings' lines (via ESPN), sharp "
+                               "prices from Kalshi and Polymarket, injuries and lineups from ESPN, and prices every game. "
                                "All free: no API credits."),
                           class_="empty")
         items = filtered()
@@ -1741,8 +1764,10 @@ def server(input, output, session):
                                          else "") + "The model's best bet on every game is listed below anyway."),
                                  class_="empty"), checks, every)
         cards = []
+        tracked = engine.tracked_at(r)
         for p in recs:
             is_new = engine._key(p) in r.new_ids
+            ttxt = "" if is_new else tracked_note(p, tracked.get(engine._key(p)))
             match = f"{p['away']} @ {p['home']}" if p["sport"] == "nfl" else f"{p['home']} v {p['away']}"
             units = p.get("units") or p["stake"] / unit
             gid = f"{p['sport']}|{p['home']}|{p['away']}"
@@ -1759,6 +1784,7 @@ def server(input, output, session):
                 ui.div(ui.tags.b("Prediction: "), pred_text(gd), class_="note") if gd and not prop else None,
                 ui.div(engine.describe_bet(p), class_="bet"),
                 ui.div(f"{amer(p['odds'])} at {BOOKS.get(p['book'], p['book'])}{venue_price(p)}"),
+                ui.div(ttxt, class_="note") if ttxt else None,
                 ui.div(prices_line(gd, p), class_="note") if gd and prices_line(gd, p) else None,
                 ui.div(f"{units:g}u  -  ${units * unit:,.2f}", class_="stake"),
                 ui.div(ui.tags.b("Why: "), wtxt, class_="why") if wtxt else None,
@@ -1885,8 +1911,12 @@ def server(input, output, session):
             df = ds.load_all(verbose=False)
             cb(0.8, "Checking ESPN finals...")
             eg = espn.all_games(["NFL"] + list(slate.user_config()["soccer_comps"]))
-            return picks.settle(df, g, eg)
-        msgs = await _with_progress(job, "Loading final scores...")
+            last = engine.load_last()  # the last run's ESPN games: player props and fresh NFL finals grade from them
+            return picks.settle(df, g, eg, engine._espn_index(last.games) if last is not None else None)
+        # through _job: one at a time, and a data source that fails shows a message instead of ending the session
+        msgs = await _job(job, "Loading final scores...", "Grading")
+        if msgs is None:
+            return
         grade_msg.set(f"  Graded {len(msgs)} pick(s)." if msgs else "  Nothing new to grade yet.")
         tracker_tick.set(tracker_tick() + 1)
 
@@ -1902,18 +1932,23 @@ def server(input, output, session):
             ok = "connected" if c.get("odds_api_key") else "not set"
             odds_txt = f"Odds: The Odds API (key {ok}; uses credits)"
         else:
-            odds_txt = "Odds: free. DraftKings via ESPN, sharp prices via Kalshi (no key, no credits)"
-        return ui.div(ui.p(odds_txt), ui.p("ESPN, Kalshi, FotMob, FPL: connected (no key needed)"))
+            odds_txt = ("Odds: free. DraftKings via ESPN, sharp prices from Kalshi and Polymarket US (no key, "
+                        "no credits)")
+        return ui.div(ui.p(odds_txt), ui.p("ESPN, Kalshi, Polymarket US, FPL: connected (no key needed). FotMob: "
+                                           "refusing automated requests since Dec 2026, so soccer lineups and "
+                                           "absences outside the Premier League aren't known for now."))
 
     @reactive.effect
     @reactive.event(input.save)
     async def _save():
         path = slate.ROOT / "config.json"
-        c = json.loads(path.read_text()) if path.exists() else dict(slate.DEFAULTS)
-        c.update({"unit": float(input.unit() or 10), "bankroll": float(input.bankroll() or 1000),
-                  "min_edge": {"nfl": float(input.edge_nfl() or 0) / 100, "soccer": float(input.edge_soccer() or 0) / 100},
+        c = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else dict(slate.DEFAULTS)
+        # the two game edges are updated in place: other minimums in there (props, soccer_props) are kept
+        me = {**(c.get("min_edge") if isinstance(c.get("min_edge"), dict) else {}),
+              "nfl": float(input.edge_nfl() or 0) / 100, "soccer": float(input.edge_soccer() or 0) / 100}
+        c.update({"unit": float(input.unit() or 10), "bankroll": float(input.bankroll() or 1000), "min_edge": me,
                   "soccer_days": int(input.soccer_days() or 3), "soccer_comps": list(input.comps())})
-        path.write_text(json.dumps(c, indent=2))
+        path.write_text(json.dumps(c, indent=2), encoding="utf-8")
         save_msg.set("  Saved. The next run uses these settings.")
         try:  # settings.json (no keys in it) is what the runs on GitHub read
             sent = await asyncio.get_running_loop().run_in_executor(None, lambda: cloud.save_settings(c))

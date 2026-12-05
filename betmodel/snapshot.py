@@ -31,7 +31,7 @@ function openGame(i){ tab('games', document.getElementById('tabgames')); show(i)
 function hsport(s, b){ document.querySelectorAll('.hchips button').forEach(x=>x.classList.remove('on')); b.classList.add('on');
   document.getElementById('h_nfl').style.display = s==='nfl'?'':'none';
   document.getElementById('h_soccer').style.display = s==='soccer'?'':'none'; }
-function league(l, b){ document.querySelectorAll('#games .chips button').forEach(x=>x.classList.remove('on')); b.classList.add('on');
+function league(l, b){ document.querySelectorAll('#games .lchips button').forEach(x=>x.classList.remove('on')); b.classList.add('on');
   document.querySelectorAll('#game_list .gcard').forEach(c=>{ c.style.display = (l==='ALL'||c.dataset.comp===l)?'':'none'; });
   document.querySelectorAll('#game_list .daygroup').forEach(h=>{ var n=h.nextElementSibling, any=false;
     while(n && !n.classList.contains('daygroup')){ if(n.style.display!=='none') any=true; n=n.nextElementSibling; }
@@ -310,7 +310,11 @@ CLOUD_JS = r"""
     if (!cur) return;
     var p = cur.id ? gh('GET', '/actions/runs/' + cur.id) :
       gh('GET', '/actions/workflows/' + C.wf + '/runs?event=workflow_dispatch&per_page=10').then(function (j) {
-        var n = ((j && j.workflow_runs) || []).filter(function (r) { return r.id > cur.before; });
+        // not a run lined up by GitHub itself (oddsea-next.yml starts those as github-actions[bot])
+        var n = ((j && j.workflow_runs) || []).filter(function (r) {
+          var a = r.triggering_actor || r.actor || {};
+          return r.id > cur.before && a.type !== 'Bot' && !/\[bot\]$/.test(a.login || '');
+        });
         n.sort(function (a, b) { return a.id - b.id; });
         return n[0] || null;
       });
@@ -367,7 +371,7 @@ CLOUD_JS = r"""
     s.id = 'ossheet'; s.className = 'ossheet'; s.setAttribute('role', 'dialog'); s.setAttribute('aria-modal', 'true');
     s.innerHTML = k ? (
       '<h4>Run OddSea on GitHub</h4>' +
-      '<p class="note">A key is saved on this phone. <b>Run</b> starts a full model run (fresh DraftKings and Kalshi ' +
+      '<p class="note">A key is saved on this phone. <b>Run</b> starts a full model run (fresh DraftKings, Kalshi and Polymarket ' +
       'prices, about a minute) and this page reloads when it’s done. GitHub is also scheduled to run it every 2 ' +
       'hours and more often before kickoffs, but it skips many of those runs.</p>' +
       '<p class="note"><b>Automatic runs: ' + (autoOn() ? 'on' : 'off') + '.</b> When on, opening this page within ' +
@@ -527,7 +531,8 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
 
     comps = sorted({d["comp"] for d in games}, key=lambda c: list(A.COMP_NAMES).index(c) if c in A.COMP_NAMES else 9)
     chips = tags.div(tags.button("All", class_="on", onclick="league('ALL', this)"),
-                     *[tags.button(A.COMP_NAMES.get(c, c), onclick=f"league('{c}', this)") for c in comps], class_="chips")
+                     *[tags.button(A.COMP_NAMES.get(c, c), onclick=f"league('{c}', this)") for c in comps],
+                     class_="chips lchips")  # lchips: the league filter only, not a game's props team tabs
 
     # recommended bets
     idx = {engine.game_id(d): i for i, d in enumerate(games)}
@@ -654,7 +659,8 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
                              "window.OS = " + json.dumps(os_cfg).replace("</", "<\\/") + ";")),
             tags.script(HTML(LIVE_JS)),
             tags.script(HTML(CLOUD_JS)),
-            class_="snap"))
+            class_="snap"),
+        lang="en")  # lets the browser hyphenate long team names on a phone
     return "<!doctype html>\n" + str(page)
 
 
@@ -717,6 +723,10 @@ def save_and_publish(res: engine.RunResult, min_gap_min: float = 0) -> str:
         url = publish_github(path.read_text(encoding="utf-8"), tok, repo)
         db.cache_put("snapshot:url", url)
         db.cache_put("snapshot:published", str(pd.Timestamp.now()))
-        return f"Snapshot published: {url} (takes about a minute to update)"
     except Exception as e:
         return f"Snapshot saved locally; publishing failed: {e}"
+    try:  # the page checks status.json for a newer build: without it an open page never offers the new one
+        publish_github((path.parent / "status.json").read_text(encoding="utf-8"), tok, repo, "status.json")
+    except Exception as e:
+        return f"Snapshot published: {url} (status file failed: {e}; reload the page to see this run)"
+    return f"Snapshot published: {url} (takes about a minute to update)"

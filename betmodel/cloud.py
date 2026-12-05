@@ -339,6 +339,12 @@ def _prune_db(con: sqlite3.Connection) -> None:
     con.execute("DELETE FROM injuries WHERE snap_at < ?", ((datetime.now() - timedelta(days=21)).strftime("%Y-%m-%d"),))
     con.execute("DELETE FROM api_calls WHERE day < ?",
                 ((datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d"),))
+    try:  # the prop price log: rows never graded 10 days after kickoff can't be any more; nothing older than a season
+        utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        con.execute("DELETE FROM prop_prices WHERE (kgraded_at IS NULL AND kickoff < ?) OR kickoff < ?",
+                    (str(utc - timedelta(days=10))[:19], str(utc - timedelta(days=200))[:19]))
+    except sqlite3.OperationalError:
+        pass  # no props logged yet
     con.commit()
 
 
@@ -693,18 +699,63 @@ def job(kind: str) -> None:
 
 
 # ============================================================================ on the PC
+PICK_KEY = ("sport", "game_date", "home", "away", "market", "selection", "source")  # the picks table's UNIQUE key
+
+
+def _pc_only_picks() -> list[dict]:
+    """Bets you logged on this PC (`picks add`): a pull replaces the whole database, so they're carried over."""
+    try:
+        con = sqlite3.connect(DATA / "betmodel.db")
+        try:
+            con.row_factory = sqlite3.Row
+            return [dict(r) for r in con.execute("SELECT * FROM picks WHERE source='manual'")]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return []
+
+
+def _keep_pc_changes(manual: list[dict]) -> None:
+    """After a pull: put back the bets logged on this PC and take out the ones deleted on it (db.delete_pick)."""
+    from . import db
+    gone = db.deleted_picks()
+    if not manual and not gone:
+        return
+    con = sqlite3.connect(DATA / "betmodel.db", timeout=30)
+    try:
+        cols = {r[1] for r in con.execute("PRAGMA table_info(picks)")}
+        for p in manual:
+            ks = [c for c in p if c != "id" and c in cols]
+            con.execute(f"INSERT OR IGNORE INTO picks ({', '.join(ks)}) VALUES ({', '.join('?' * len(ks))})",
+                        [p[c] for c in ks])
+        for k in gone:
+            if len(k) == len(PICK_KEY):
+                con.execute("DELETE FROM picks WHERE " + " AND ".join(f"{c} IS ?" for c in PICK_KEY), k)
+        con.commit()
+    finally:
+        con.close()
+
+
 def pull(force: bool = False) -> bool:
-    """Copy the newest GitHub results to this PC if they're newer than what it has. True when it copied."""
+    """Copy the newest GitHub results to this PC if they're newer than what it has. True when it copied. Bets you
+    logged or deleted on this PC are kept that way (the copy replaces the whole database)."""
     rp, tk = repo(), token()
     states = _assets(_release(rp, tk), "state")
     if not states:
         return False
     if not force and _read_json(STAMP).get("asset") == states[0]["name"]:
         return False
+    manual = _pc_only_picks()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         p = Path(td) / states[0]["name"]
         _download(states[0], p, tk)
         stamp = import_state(p)
+    from . import db
+    db._migrated = False  # a copy saved by older code may lack newer columns: add them on the next connect
+    try:
+        _keep_pc_changes(manual)
+    except sqlite3.Error as e:
+        print(f"  ! couldn't keep the bets logged on this PC: {e}")
     stamp.update(asset=states[0]["name"], pulled_at=_utc_iso())
     STAMP.write_text(json.dumps(stamp), encoding="utf-8")
     return True
@@ -713,6 +764,13 @@ def pull(force: bool = False) -> bool:
 def _runs(rp: str, tk: str, extra: str = "") -> list[dict]:
     js = _gh("GET", f"/repos/{rp}/actions/workflows/{WORKFLOW}/runs?per_page=10{extra}", tk) or {}
     return js.get("workflow_runs") or []
+
+
+def _by_bot(r: dict) -> bool:
+    """A run GitHub started itself: the next run lined up by oddsea-next.yml comes from github-actions[bot], so it
+    isn't the one this PC (or the phone) just asked for, even though it's a workflow_dispatch run too."""
+    a = r.get("triggering_actor") or r.get("actor") or {}
+    return a.get("type") == "Bot" or str(a.get("login") or "").endswith("[bot]")
 
 
 def dispatch(kind: str) -> int:
@@ -764,7 +822,7 @@ def trigger(kind: str = "run", progress=lambda f, m: None, timeout_min: float = 
                 raise RuntimeError(f"still running on GitHub after {timeout_min:.0f} minutes"
                                    + (f": {run['html_url']}" if run else ""))
             if run is None:
-                new = [r for r in _runs(rp, tk, "&event=workflow_dispatch") if r["id"] > before]
+                new = [r for r in _runs(rp, tk, "&event=workflow_dispatch") if r["id"] > before and not _by_bot(r)]
                 if not new:
                     if time.time() - t0 > 120:
                         raise RuntimeError("GitHub took the request but no run showed up; check the repo's Actions tab")

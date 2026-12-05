@@ -419,12 +419,15 @@ def espn_lines(details: list, espn_games: list | None) -> tuple[list[dict], list
     return out, errs
 
 
-def price_checks(lines: list[dict], ladders: dict, cfg: dict, inj: dict, pm: dict | None = None) -> list[dict]:
+def price_checks(lines: list[dict], ladders: dict, cfg: dict, inj: dict, pm: dict | None = None, pj=None,
+                 games: dict | None = None) -> list[dict]:
     """For each ESPN line and side, the DraftKings price at which every bet rule would pass ('need'), from the
     exchanges' chance for it (Kalshi's and Polymarket's, weighted as in evaluate); kept when DraftKings' usual
-    over/under price could reach it. One per player (the likeliest), at most per_game a game."""
+    over/under price could reach it. With the player simulation (pj, games: {(home, away): game}), a side it
+    vetoes (VETO) is left out, as it would be with DraftKings' prices. One per player (the likeliest), at most
+    per_game a game."""
     r, me, mx = rules(cfg), min_edge(cfg), mix()
-    best = {}
+    cands = []
     for o in lines:
         if o["stat"] not in CHECK_STATS:
             continue
@@ -451,12 +454,17 @@ def price_checks(lines: list[dict], ladders: dict, cfg: dict, inj: dict, pm: dic
                 kref.update({"s": lad["series"], "t": sk[3], "k": sk[4]})
             if sp:
                 kref["pm"] = {"t": sp[3], "k": sp[4]}
-            x = {**o, "side": side, "need": need, "p_raw": p_raw, "p_mkt": p, "p_lo": p_lo,
-                 "p_kal": None if sk is None else sk[0], "p_poly": None if sp is None else sp[0], "kref": kref,
-                 "kmedian": median(lad["steps"]) if lad else median(pl["steps"])}
-            key = (o["home"], o["away"], o["pn"])
-            if key not in best or need < best[key]["need"]:
-                best[key] = x
+            cands.append({**o, "side": side, "need": need, "p_raw": p_raw, "p_mkt": p, "p_lo": p_lo,
+                          "p_kal": None if sk is None else sk[0], "p_poly": None if sp is None else sp[0], "kref": kref,
+                          "kmedian": median(lad["steps"]) if lad else median(pl["steps"])})
+    if pj is not None and games and cands:  # the simulation's veto, as for DraftKings' own prices
+        add_sim(cands, games, pj)
+        cands = [x for x in cands if not (x.get("p_sim") is not None and VETO[0] < x["p_sim"] - x["p_mkt"] <= VETO[1])]
+    best = {}
+    for x in cands:
+        key = (x["home"], x["away"], x["pn"])
+        if key not in best or x["need"] < best[key]["need"]:
+            best[key] = x
     out, per = [], {}
     for x in sorted(best.values(), key=lambda x: x["need"]):
         g = (x["home"], x["away"])
@@ -1108,7 +1116,9 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
         try:  # no DraftKings prices: price checks from its lines on ESPN instead
             lines, e3 = espn_lines(details, games)
             ladders, _ = kalshi_ladders()
-            checks = price_checks(lines, ladders, cfg, injured(raw_injuries), pm)
+            pj, sim_note = projector()  # the simulated player lines (and the veto) work from the lines alone
+            byg_ = {(d["home"], d["away"]): d for d in details if d.get("sport") == "nfl"}
+            checks = price_checks(lines, ladders, cfg, injured(raw_injuries), pm, pj, byg_)
             for d in details:
                 if d.get("sport") == "nfl":
                     d["prop_checks"] = [{**{k: x.get(k) for k in ("player", "team", "stat", "side", "line", "need",
@@ -1119,10 +1129,8 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
             notes.append(f"Player props: {len(checks)} price check(s) instead, from DraftKings' lines on ESPN "
                          f"({len(lines):,} lines; DraftKings' prices themselves weren't available)"
                          + (f"; {len(e3)} game(s) didn't load" if e3 else ""))
-            pj, sim_note = projector()  # the simulated player lines work from the lines alone
             if pj is not None:
-                sim_lines(lines, {(d["home"], d["away"]): d for d in details if d.get("sport") == "nfl"}, ladders, pj,
-                          pm)
+                sim_lines(lines, byg_, ladders, pj, pm)
             elif sim_note:
                 notes.append(sim_note)
         except Exception as e:

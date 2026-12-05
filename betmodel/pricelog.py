@@ -261,6 +261,29 @@ def _mean_chances(*chs):
     return tuple(float(np.mean([c[i] for c in ok])) for i in range(3))
 
 
+def reopen_blank_closes(days: int = 30) -> int:
+    """Once (Dec 2026): a closing price whose request failed used to be saved as unknown for good, and the bets and
+    prices it graded were marked done with no value. Forget those saved unknowns and let the last `days` days'
+    blank grades be graded again (a failed request is now retried instead). Returns how many were reopened."""
+    import json
+    import sqlite3
+    flag = "repair:blank-closes:v1"
+    if db.cache_get(flag, 24 * 3650) is not None:
+        return 0
+    cut = (pd.Timestamp.now(tz="UTC").tz_localize(None) - pd.Timedelta(days=days)).strftime("%Y-%m-%d")
+    n = 0
+    with db.connect() as con:
+        con.execute("DELETE FROM api_cache WHERE key LIKE 'kalshi:close:%' AND body = ?", (json.dumps({"p": None}),))
+        for tbl in ("odds", "picks", "prop_prices"):
+            try:
+                n += con.execute(f"UPDATE {tbl} SET kgraded_at=NULL WHERE kclv IS NULL AND kgraded_at IS NOT NULL "
+                                 "AND game_date >= ?", (cut,)).rowcount
+            except sqlite3.OperationalError:
+                pass  # (no prop price log yet)
+    db.cache_put(flag, {"at": db.now(), "reopened": n})
+    return n
+
+
 def grade_kalshi(max_games: int = 60) -> int:
     """Closing-line value against the exchanges' last pre-kickoff prices (Kalshi's and Polymarket US's, averaged
     where both price the bet) for logged prices at your books AND your picks (recommended, leans, least-bad), once

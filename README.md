@@ -122,6 +122,10 @@ PC's own folders never leave the PC; `settings.json` holds only unit, bankroll, 
 The repo is public, so the code and that data file are too, like the page. Other commands:
 `python -m betmodel cloud status | pull | run | scores | off | on`.
 
+A pull (`cloud pull`, or the PC's buttons when they run on GitHub) copies GitHub's newest data file over this
+PC's database. Bets you logged on the PC (`picks add`) are put back afterwards, and bets you deleted on the PC
+(`picks delete --id N`) stay deleted; the list of deleted bets is `data/deleted_picks.json`.
+
 ### Two buttons: free score update vs full run
 
 Both buttons are free: odds come from DraftKings (via ESPN) and Kalshi, with no API key and no credits.
@@ -347,7 +351,9 @@ Polymarket US. A bet is RECOMMENDED only when one of those prices passes all of 
 3. **Fresh prices.** Skipped when the sharp price is more than 30 minutes older than the book's price
    (The Odds API's update times), since a stale sharp line makes a fake edge. With the free odds there
    are no DraftKings update times, so instead a Kalshi price only counts when its bid/ask gap is 4 cents
-   or less; a thin or stale Kalshi market means no sharp price, and so no recommendation.
+   or less; a thin or stale Kalshi market means no sharp price, and so no recommendation. Only live prices
+   count as the sharp price: nflverse's consensus line (a daily snapshot) and football-data's Betfair /
+   average odds (as of its last update) still feed the prediction, but a bet is never checked against them.
 
 Stakes use the smaller of the blended and sharp-only chances. Games that don't pass still show a LEAN
 (with the reason it wasn't recommended) or a LEAST-BAD bet; those aren't expected to profit. Expect few
@@ -665,7 +671,10 @@ and `picks report|settle|export|delete --id N` are also available. Add `--log` t
 ## Known limits
 
 - ESPN and FotMob are unofficial public feeds: free and live, but they can change without notice. If one
-  breaks, the run continues without it and says so in the notes.
+  breaks, the run continues without it and says so in the notes (`ESPN feed: ...` when a competition's
+  scoreboard, some of its days, or DraftKings' prices on it couldn't be read).
+- Soccer bets settle on the 90 minutes (plus stoppage time), as the books and exchanges settle them: a knockout
+  game that goes to extra time or penalties is graded on the two halves' score, not ESPN's final score.
 - **Since early December 2026 FotMob refuses all automated requests (HTTP 401)**, from GitHub and from the PC
   alike, and OddSea doesn't try to get around that. Until it's back (or another source replaces it), soccer
   lineups and absences aren't known outside the Premier League (FPL still covers its injuries); each soccer game

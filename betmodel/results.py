@@ -235,7 +235,7 @@ def best_bets() -> pd.DataFrame:
 
 # ------------------------------------------------------------------ betting the prediction itself
 PRED_MARKETS = {"nfl": (("ML", "Winner (moneyline)"), ("SPREAD", "Spread side"), ("TOTAL", "Total side")),
-                "soccer": (("1X2", "Result"), ("OU25", "Over/under 2.5 goals"))}
+                "soccer": (("1X2", "Result"), ("OU25", "Over/under 2.5 goals"))}  # OU25: the 2.5 line only
 # the same bets over past seasons, at the closing price (walk-forward backtests, Nov 2026)
 PRED_BACKTEST = {"ML": "2018-26: right 66.4% of 2,390, -3.6% at the closing moneyline",
                  "SPREAD": "2018-26: 50.0% of 2,341 at -110, -4.5%",
@@ -281,16 +281,25 @@ def prediction_bets() -> pd.DataFrame:
     """Betting the prediction itself, on every finished game in the price log: in each market, the side the
     prediction (model + market blend) rates better than even, at DraftKings' last price before kickoff. NFL: the
     winner on the moneyline, the spread side, the total side; soccer: the result, over/under 2.5 goals. Built
-    only from chances and prices logged before kickoff. u1 = profit on 1 unit; kclv = vs Kalshi's closing price."""
+    only from chances and prices logged before kickoff. u1 = profit on 1 unit; kclv = vs the exchanges' closing
+    prices."""
     from . import picks as PK
     with db.connect() as con:
         o = pd.read_sql_query("SELECT snap_at, sport, comp, game_date, home, away, market, selection, line, odds, "
                               "p_fair, kclv FROM odds WHERE book='draftkings' AND hrs > 0 AND p_fair IS NOT NULL", con)
     if o.empty:
         return o
+    o = o[(o["market"] != "OU25") | o["line"].isna() | (o["line"].round(2) == 2.5)]  # the 2.5 goal line only
     g = ["sport", "game_date", "home", "away", "market"]
-    o = o[o["snap_at"] == o.groupby(g)["snap_at"].transform("max")]  # each market's last price before kickoff
-    o = o.sort_values("p_fair").groupby(g).tail(1)                   # the side the prediction favours
+    # Only changed prices are logged, so a market's last snapshot often has one side only (that used to pick a
+    # 13.0 draw as 'the side the prediction favours'). Each side's own last price, at the market's last line
+    # (spreads read from the home side), then the side the prediction favours.
+    o["hl"] = np.where((o["market"] == "SPREAD") & (o["selection"] != o["home"]), -o["line"], o["line"])
+    o["hl"] = o["hl"].fillna(-999.0).round(2)
+    o = o.sort_values("snap_at")
+    o = o[o["hl"] == o.groupby(g)["hl"].transform("last")]
+    o = o.groupby(g + ["selection"]).tail(1)
+    o = o.sort_values("p_fair").groupby(g).tail(1)
     sc = final_scores()
     rows = []
     for r in o.itertuples():

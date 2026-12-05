@@ -297,6 +297,25 @@ def update_pick(pid: int, **fields) -> None:
         con.execute(f"UPDATE picks SET {keys} WHERE id=?", [*fields.values(), pid])
 
 
+DELETED = DB_PATH.parent / "deleted_picks.json"  # bets deleted on this PC: a GitHub pull mustn't bring them back
+_PICK_KEY = "sport, game_date, home, away, market, selection, source"
+
+
+def deleted_picks() -> list:
+    try:
+        return list(json.loads(DELETED.read_text(encoding="utf-8")).get("keys") or [])
+    except (OSError, ValueError):
+        return []
+
+
 def delete_pick(pid: int) -> None:
     with connect() as con:
+        key = con.execute(f"SELECT {_PICK_KEY} FROM picks WHERE id=?", (pid,)).fetchone()
         con.execute("DELETE FROM picks WHERE id=?", (pid,))
+    if key is not None:
+        try:
+            keys = deleted_picks()
+            if list(key) not in keys:
+                DELETED.write_text(json.dumps({"keys": keys + [list(key)]}), encoding="utf-8")
+        except OSError:
+            pass

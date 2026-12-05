@@ -4,6 +4,7 @@ Unofficial but public JSON; responses are cached briefly in the local database."
 from __future__ import annotations
 
 import json
+import re
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
@@ -15,6 +16,24 @@ BASE = "https://site.api.espn.com/apis/site/v2/sports"
 LEAGUES = {"NFL": "football/nfl", "EPL": "soccer/eng.1", "LALIGA": "soccer/esp.1", "SERIEA": "soccer/ita.1",
            "UCL": "soccer/uefa.champions", "UEL": "soccer/uefa.europa"}
 NFL_ABBR = {"WSH": "WAS", "LAR": "LA", "JAC": "JAX"}  # ESPN -> nflverse
+# what failed on the last all_games() call, for the run notes (a dead feed would otherwise just mean "no games")
+_HEALTH: dict = {"failed": {}, "dk_errors": 0}
+HEALTH_PREFIX = "ESPN feed:"
+
+
+def health_note() -> str:
+    """'ESPN feed: ...' when the last all_games() call lost a competition's scoreboard (all or some of its days) or
+    couldn't read DraftKings' prices on some games; '' when everything loaded."""
+    bits = []
+    for comp, (bad, n) in sorted(_HEALTH["failed"].items()):
+        if bad and bad >= n:
+            bits.append(f"{comp} scoreboard could not be loaded (no games, scores or DraftKings prices from it)")
+        elif bad:
+            bits.append(f"{comp}: {bad} of {n} days didn't load (games on those days may be missing)")
+    if _HEALTH["dk_errors"]:
+        bits.append(f"DraftKings' prices couldn't be read on {_HEALTH['dk_errors']} game(s) (ESPN may have changed "
+                    "its odds format)")
+    return f"{HEALTH_PREFIX} " + "; ".join(bits) if bits else ""
 
 
 def _get(url: str, ttl_h: float):
@@ -47,9 +66,11 @@ def scoreboard(comp: str, days: int = 4, dates: list | None = None) -> list[dict
         try:
             return _get(u, ttl_h=0.05).get("events", [])  # ~3 minutes: scores and status move
         except Exception:
-            return []
+            return None  # counted below: a feed that fails every time must show in the run notes
     with ThreadPoolExecutor(4) as ex:
-        events = [e for evs in ex.map(fetch, urls) for e in evs]
+        got = list(ex.map(fetch, urls))
+    _HEALTH["failed"][comp] = (sum(1 for evs in got if evs is None), len(urls))
+    events = [e for evs in got if evs for e in evs]
     out = []
     for e in events:
         c = e["competitions"][0]
@@ -60,6 +81,12 @@ def scoreboard(comp: str, days: int = 4, dates: list | None = None) -> list[dict
         rec = {"espn_id": e["id"], "comp": comp, "date_utc": pd.Timestamp(e["date"]).tz_convert(None),
                "state": st.get("state"), "status": st.get("shortDetail") or st.get("detail"),
                "espn_line": ((c.get("odds") or [None])[0] or {}).get("details"), "dk": _safe_dk(c)}
+        # a soccer knockout decided in extra time / on penalties: bets settle on the 90 minutes (plus stoppage time),
+        # so the score kept is the two halves' (ESPN's own score includes extra time)
+        nm, sd = str(st.get("name") or "").upper(), str(st.get("shortDetail") or "").upper()
+        # whole words only in the short text ('FT-Pens', 'AET'): 'SUSPENDED' has PEN in it
+        et = comp != "NFL" and st.get("state") == "post" and (
+            "_AET" in nm or "_PEN" in nm or re.search(r"\b(AET|PENS?)\b", sd) is not None)
         for side, t in teams.items():
             tm = t["team"]
             abbr = tm.get("abbreviation", "")
@@ -67,7 +94,15 @@ def scoreboard(comp: str, days: int = 4, dates: list | None = None) -> list[dict
             rec[f"{side}_display"] = tm.get("displayName")
             rec[f"{side}_short"] = tm.get("shortDisplayName") or tm.get("displayName")
             rec[f"{side}_logo"] = tm.get("logo")
-            rec[f"{side}_score"] = t.get("score")
+            score = t.get("score")
+            if et:
+                try:
+                    halves = [float((x or {}).get("value") or 0) for x in (t.get("linescores") or [])][:2]
+                    if len(halves) == 2:
+                        score, rec[f"{side}_score_aet"] = str(int(sum(halves))), t.get("score")  # ESPN's, kept
+                except (TypeError, ValueError):
+                    pass
+            rec[f"{side}_score"] = score
             recs = t.get("records") or []
             rec[f"{side}_record"] = recs[0].get("summary") if recs else ""
         out.append(rec)
@@ -78,6 +113,7 @@ def _safe_dk(c: dict):
     try:  # an odd odds block must never cost us the scores
         return draftkings(c)
     except Exception:
+        _HEALTH["dk_errors"] += 1
         return None
 
 
@@ -151,11 +187,15 @@ def nfl_injuries(event_ids: list[str]) -> dict:
 
 
 def all_games(comps: list[str], dates: dict | None = None) -> list[dict]:
-    """dates: optional {comp: [YYYYMMDD, ...]} to fetch specific days instead of the default window."""
+    """dates: optional {comp: [YYYYMMDD, ...]} to fetch specific days instead of the default window.
+    What failed is kept for health_note()."""
+    _HEALTH["failed"].clear()
+    _HEALTH["dk_errors"] = 0
     games = []
     for c in comps:
         try:
             games += scoreboard(c, dates=(dates or {}).get(c))
         except Exception as e:
             print(f"  ! ESPN {c}: {e}")
+            _HEALTH["failed"][c] = (1, 1)
     return games

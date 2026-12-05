@@ -57,6 +57,8 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
 
     progress(0.20, "Live scores and NFL injury statuses from ESPN")
     espn_games = espn.all_games(["NFL"] + list(cfg["soccer_comps"]))
+    if hn := espn.health_note():  # a dead feed would otherwise just look like "no games"
+        notes.append(hn)
     up = g[g["result"].isna()]
     raw_inj = None  # ESPN's injury report as listed (player props skip anyone on it)
     if not up.empty:
@@ -149,6 +151,9 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         n_graded = pricelog.grade(nm, g, df)
         if n_graded:
             notes.append(f"Price log: graded {n_graded:,} logged prices against the closing line")
+        n_re = pricelog.reopen_blank_closes()  # once: blank grades left by failed requests get another try
+        if n_re:
+            notes.append(f"Closing prices: {n_re:,} grades left blank by failed requests are being graded again")
         n_k = pricelog.grade_kalshi()
         if n_k:
             notes.append(f"Graded {n_k:,} prices and bets against the exchanges' closing prices (Kalshi, Polymarket)")
@@ -250,6 +255,19 @@ def open_earlier(res: "RunResult") -> list:
             continue
         out.append(p)
     return sorted(out, key=lambda p: (str(p["game_date"]), str(p["home"])))
+
+
+def tracked_at(res: "RunResult") -> dict:
+    """{bet key: the open RECOMMENDED pick logged for it on an earlier run}, for this run's recommended bets that
+    weren't logged now. The card shows today's line and price; the record grades the one logged first."""
+    try:
+        d = db.picks("open")
+    except Exception:
+        return {}
+    if d is None or len(d) == 0:
+        return {}
+    want = {_key(p) for p in res.recommended} - set(res.new_ids or ())
+    return {k: p for p in d[d["source"] == "auto"].to_dict("records") if (k := _key(p)) in want}
 
 
 def _stamp(details: list) -> None:
@@ -357,6 +375,7 @@ def refresh_scores(progress=lambda frac, msg: None, publish: bool | str = True) 
         for off in (-1, 0, 1):  # ESPN days are US dates; cover the UTC boundary
             dates.setdefault(d["comp"], []).append((t + pd.Timedelta(days=off)).strftime("%Y%m%d"))
     fresh = espn.all_games(list(dates), dates)
+    hn = espn.health_note()
     by_id = {g["espn_id"]: g for g in fresh}
     updated = 0
     for d in res.games:
@@ -382,11 +401,13 @@ def refresh_scores(progress=lambda frac, msg: None, publish: bool | str = True) 
     except Exception as e:
         print(f"  ! Kalshi closing prices: {e}")
     res.scores_at = pd.Timestamp.now()
-    res.notes = [n for n in res.notes if not n.startswith(("Snapshot", "Scores updated"))]
+    res.notes = [n for n in res.notes if not n.startswith(("Snapshot", "Scores updated", espn.HEALTH_PREFIX))]
     live = sum(1 for d in res.games if (d.get("espn") or {}).get("state") == "in")
     done = sum(1 for d in res.games if (d.get("espn") or {}).get("state") == "post")
     res.notes.insert(0, f"Scores updated {res.scores_at:%a %d %b %I:%M %p} from ESPN (free, no API credits): "
                         f"{updated} games checked, {live} live, {done} final.")
+    if hn:
+        res.notes.insert(1, hn)
     _save_last(res)
     if publish:
         progress(0.85, "Publishing the snapshot page")

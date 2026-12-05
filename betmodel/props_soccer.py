@@ -103,8 +103,9 @@ def dk_offers(comps) -> tuple[list[dict], list[str]]:
     return out, errs
 
 
-def kalshi_ladders(comps, resolve) -> dict:
-    """{(home, away, player): {'series', 'steps': {k: (bid, ask, ticker)}}} from Kalshi's open goalscorer markets."""
+def kalshi_ladders(comps, resolve, errs: list | None = None) -> dict:
+    """{(home, away, player): {'series', 'steps': {k: (bid, ask, ticker)}}} from Kalshi's open goalscorer markets.
+    A competition whose list didn't load is noted in `errs` (it would otherwise look like '0 prices open')."""
     out = {}
     for c in comps:
         s = K_SERIES.get(c)
@@ -118,7 +119,9 @@ def kalshi_ladders(comps, resolve) -> dict:
                 cur = js.get("cursor") or ""
                 if not cur:
                     break
-        except Exception:
+        except Exception as e:
+            if errs is not None:
+                errs.append(f"Kalshi's {c} goalscorer list didn't load ({type(e).__name__})")
             continue
         names = {}
         for m in ms:
@@ -269,7 +272,7 @@ def soccer_props(details: list, cfg: dict, resolve) -> tuple[list, list[str]]:
                else "DraftKings listed none")
         return [], [f"Soccer props: none priced on this run ({why})"]
     byg = {(d["home"], d["away"]): d for d in details if d.get("sport") == "soccer"}
-    ladders = kalshi_ladders(comps, resolve)
+    ladders = kalshi_ladders(comps, resolve, errs)
     try:
         sc = Scorers()
     except Exception as e:
@@ -408,15 +411,31 @@ def scorers(lg: str, eid) -> tuple[dict, set] | None:
     return goals, played
 
 
+def _espn_id(p) -> str | None:
+    """ESPN's id for a match that has left the run's list (it drops out 36 hours after kickoff), from the saved
+    predictions, so a bet whose grading was missed then is still graded instead of turning void."""
+    try:
+        with db.connect() as con:
+            r = con.execute("SELECT espn_id FROM predictions WHERE sport='soccer' AND game_date=? AND home=? AND away=? "
+                            "AND espn_id IS NOT NULL ORDER BY predicted_at DESC LIMIT 1",
+                            (str(p.game_date)[:10], p.home, p.away)).fetchone()
+        return str(r[0]) if r and r[0] else None
+    except Exception:
+        return None
+
+
 def settle_pick(p, espn_index: dict | None):
     """(status, score text, ...) for a goalscorer prop once ESPN has the match final, else None. Didn't play: void."""
     from .espn import LEAGUES
     from .props import split_selection
     player, _, _, _ = split_selection(p.selection)
     e = (espn_index or {}).get(("soccer", p.home, p.away))
-    if not e or e.get("state") != "post":
+    if e and e.get("state") != "post":
         return None
-    got = scorers(LEAGUES.get(p.comp, "").split("/")[-1], e["espn_id"])
+    eid = e["espn_id"] if e else _espn_id(p)  # scorers() itself waits until ESPN has the match final
+    if not eid:
+        return None
+    got = scorers(LEAGUES.get(p.comp, "").split("/")[-1], eid)
     if got is None:
         return None
     goals, played = got

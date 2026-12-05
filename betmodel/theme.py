@@ -335,7 +335,9 @@ html.theme-anim *, html.theme-anim *::before, html.theme-anim *::after {
 .hteam { text-align: center; min-width: 0; }
 .hteam img, .hteam .nologo { width: 70px; height: 70px; object-fit: contain; filter: drop-shadow(0 6px 12px rgba(15,23,42,.16)); }
 .hteam .nologo { font-size: .9rem; filter: none; }
-.hteam .big { font-weight: 800; font-size: 1.12rem; margin-top: 6px; letter-spacing: -.015em; }
+.hteam .big { font-weight: 800; font-size: 1.12rem; margin-top: 6px; letter-spacing: -.015em;
+  overflow-wrap: anywhere; -webkit-hyphens: auto; hyphens: auto; }
+@media (max-width: 420px) { .hteam .big { font-size: 1rem; } }
 .hteam .rec { color: var(--muted); font-size: .82rem; }
 .hmid { text-align: center; min-width: 120px; }
 .hmid .score { font-size: 2.35rem; font-weight: 800; letter-spacing: -.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
