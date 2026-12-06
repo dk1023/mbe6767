@@ -266,6 +266,9 @@ API's error message and carries on without it.
 | **Polymarket US prices**: NFL winner / spread / total ladders, soccer result and 2.5-goal total (EPL, La Liga, Serie A, UCL; no Europa League yet); averaged with Kalshi's for the sharp price, and the prices to bet there (ask + fee) | Polymarket US public market data (gateway.polymarket.us, official API, no key) | 3 min |
 | **DraftKings NFL player props** (over/unders and X+ milestones: passing, rushing, receiving, receptions, attempts, completions, interceptions, touchdowns) | DraftKings' public sportsbook feed (the JSON its own website reads; no account). It refuses GitHub's servers, so the PC sends these every 20 minutes | each run (GitHub: from the PC, 30 min at most) |
 | **Kalshi NFL player props** (the same players' X+ ladders) | Kalshi public market data | each run |
+| **DraftKings soccer player props** (anytime and 2+ goals, assists, score or assist, shots, shots on target) | DraftKings' public sportsbook feed; sent from the PC like the NFL props | each run (GitHub: from the PC, 30 min at most) |
+| **Kalshi soccer player props** (goalscorers in all five competitions; assists and score-or-assist in the Premier and Champions League) | Kalshi public market data | each run |
+| Soccer players' minutes, shots, shots on target, goals and assists in every match this season and last (Premier League, La Liga, Serie A, UCL, UEL), and each match's lineups about an hour before kickoff (the soccer prop model) | ESPN public match summaries | new matches each run |
 | Player box scores (grading props) | ESPN public game summaries | after the game |
 | DraftKings / FanDuel / Pinnacle with update times (optional, off by default) | The Odds API (key, credits) | 1 h |
 | Kickoff wind forecast at open-air NFL stadiums | Open-Meteo (free, no key) | 3 h |
@@ -481,26 +484,72 @@ a Windows scheduled task named "OddSea props"; double-click `props-sender.bat` t
 off), and the runs on GitHub use them while they're 30 minutes old or less. Those bet cards say how old
 DraftKings' price was, so check it's still the same or better before betting.
 
-### Soccer player props (goalscorers)
+### Soccer player props
 
 Each Premier League, La Liga and Serie A match page (Champions and Europa League once DraftKings posts them) has a
-goalscorer board with a button per team: DraftKings' anytime and 2+ goals prices, the simulation's chance, and
-Kalshi's chance and value when its goalscorer markets are open (around match day; often thin, so only tight
-quotes count). The simulation shares out the goals the model expects each team to score by each player's expected
-goals per 90 (FotMob, recent matches counting more, pulled toward his position's when he has few minutes) and his
-usual minutes. Tested on 10,187 settled Kalshi goalscorer markets (Oct 21 - Nov 30 2026, FotMob data from before
-each match): it ranks players better than a flat guess (Brier 0.080 vs 0.086) but runs low (7.4% said, 9.5%
-scored), and Kalshi is more accurate (log-loss 0.246 vs 0.268 on its 551 tight quotes; mixing them only hurt).
-Where it was 5+ points under Kalshi, scorers came in above Kalshi's price, so unlike the NFL simulation it doesn't
-veto; a scale-up fitted on the first weeks made the later weeks worse, so none is applied. The low bias came
-from minutes, so the minutes now come from the lineup when there is one (a starter's usual minutes when he
-starts, a substitute's otherwise; confirmed about an hour before kickoff, FotMob's predicted XI before that).
-Tested with each match's actual starters, as a confirmed lineup gives: anytime scorers 8.9% said vs 9.5% scored,
-log-loss 0.291 -> 0.277 in both halves of the season, and against Kalshi 0.247 vs Kalshi's 0.246, nearly as good
-but not better. So it's still shown for information only. A goalscorer prop is recommended by the same rules as an NFL prop, with soccer's minimum edge and
-prices up to +500, tracked in the Pick tracker and graded from ESPN's match events (a player who didn't take part
-is void). Kalshi's goalscorer markets are thin (a tight quote before kickoff on about 9% of them), so these bets
-will be rare. Like the NFL props, DraftKings' prices reach GitHub's runs through the PC.
+player-props board with a button per team and per prop: **Goals** (anytime, 2+), **Assists**, **Goal or assist**,
+**Shots** and **On target**. Every player DraftKings prices is listed with each milestone's price (1+, 2+, ...),
+the model's chance if he plays, and Kalshi's chance and value where Kalshi lists the prop (goalscorers in all five
+competitions; assists and score-or-assist in the Premier and Champions League; they open around match day and are
+often thin, so only tight quotes count). Like the NFL props, DraftKings' prices reach GitHub's runs through the PC.
+
+**Bets come only from Kalshi's price**, as everywhere else. A goalscorer, assist or score-or-assist prop is
+recommended when DraftKings pays at least your soccer minimum edge more than Kalshi's price, still does at the worse
+side of Kalshi's quote, the edge isn't implausibly big, the price is between -250 and +500, one per player (whatever
+the prop) and at most three a match. They're tracked in the Pick tracker and graded from ESPN's lineups: goals and
+assists in the 90 minutes and stoppage time (DraftKings' rule; extra time doesn't count), and a player who didn't
+take part is void. Kalshi's soccer prop markets are thin (a tight quote before kickoff on about 9% of its
+goalscorer markets), so these bets will be rare. Shots and shots on target have no exchange price, so they're
+never bets.
+
+**The model** (`soccer_stats.py`) is each player's shots, shots on target, goals and assists per 90 from ESPN's box
+scores (the five competitions, this season and last: about 66,000 player-matches). His recent appearances count
+more, and the rate is pulled toward his position's while he has few minutes. That's multiplied by his expected
+minutes: a starter's usual minutes when he starts, a substitute's when he comes on, at a higher rate because games
+open up late. Then it's scaled to how many shots the opponent allows, home or away. Shots and shots on target use a
+negative binomial (they vary more than Poisson allows); goals and assists use Poisson. ESPN's lineups, out about an
+hour before kickoff, say who starts; before that it goes by his last 10 appearances. Tested on 2,101 matches, each
+predicted only from the matches before it (settings chosen on Feb-Jun 2026, then scored on Sep 1 - Dec 4 2026:
+16,107 player-matches with the lineups known):
+
+| Prop | Model said | Happened | Log-loss (his position's average alone) |
+|---|---|---|---|
+| Shots 1+ | 47.6% | 48.5% | 0.559 (0.596) |
+| Shots 2+ | 22.2% | 23.1% | 0.426 (0.469) |
+| On target 1+ | 23.3% | 23.5% | 0.471 (0.490) |
+| Assists 1+ | 6.4% | 6.2% | 0.219 (0.224) |
+| Goal or assist | 14.0% | 13.8% | 0.359 (one flat chance for all: 0.402) |
+
+It stays calibrated through the range (starters' shots 1+: 53.3% said, 54.3% happened), and last season's matches
+help (shots 1+ log-loss 0.559 with them, 0.576 without). Whether it beats DraftKings can't be known yet: there's no
+history of DraftKings' shots prices. So every DraftKings soccer prop price (from about -650 to +1000) is logged
+with the model's chance at its last price before kickoff, then graded once the match is in the history. The Pick
+tracker's card "Soccer player props: the model against DraftKings" shows how it's doing, including the return
+from betting $1 wherever the model saw 5%+ value. It's information only: the model never makes a bet. For goals the
+board uses the FotMob simulation (tested against Kalshi: nearly as accurate) while its data is under 10 days old,
+else this model. FotMob has refused requests since early December 2026, so by mid-December goals use this model.
+
+**Expect DraftKings well above the model.** On the first 3,689 prices logged (Dec 5 2026) the model's chance
+averaged about half of DraftKings' implied chance, and it was above DraftKings on only 1-10% of them. That's mostly
+DraftKings: these prices are one-way (no under) with a big margin. Its goalscorer prices added up to 3.1 scorers a
+team where the match model expected 1.45 goals (the player model's chances added up to 1.5). It also prices bench
+and rotation players as if they start (shots 1+: 67% for them, 60% for regular starters). For regular starters the
+model's chance if he starts is still 20-35% under DraftKings'. So a DraftKings price that beats the model is rare,
+and the log will show whether those pay.
+
+GitHub's runs build the ESPN history, 700 matches a run (newest first, so the first run has this season), then add
+each run's newly finished matches. It adds about 7.5 MB to the database.
+
+<details><summary>The FotMob goalscorer simulation's tests</summary>
+
+The simulation shares out the goals the model expects each team to score by each player's expected goals per 90
+(FotMob) and his usual minutes. Tested on 10,187 settled Kalshi goalscorer markets (Oct 21 - Nov 30 2026, FotMob
+data from before each match): it ranks players better than a flat guess (Brier 0.080 vs 0.086) but runs low (7.4%
+said, 9.5% scored), and Kalshi is more accurate (log-loss 0.246 vs 0.268 on its 551 tight quotes; mixing them only
+hurt). The low bias came from minutes, so the minutes come from the lineup when there is one. Tested with each
+match's actual starters: anytime scorers 8.9% said vs 9.5% scored, and against Kalshi 0.247 vs Kalshi's 0.246,
+nearly as good but not better.
+</details>
 
 **Runs before kickoffs, PC on or off.** GitHub skips most of its scheduled runs, so each model run that finds a
 kickoff within 6 hours lines up the next one about 20 minutes later (the "OddSea next run" workflow waits 18
@@ -674,7 +723,11 @@ and `picks report|settle|export|delete --id N` are also available. Add `--log` t
   breaks, the run continues without it and says so in the notes (`ESPN feed: ...` when a competition's
   scoreboard, some of its days, or DraftKings' prices on it couldn't be read).
 - Soccer bets settle on the 90 minutes (plus stoppage time), as the books and exchanges settle them: a knockout
-  game that goes to extra time or penalties is graded on the two halves' score, not ESPN's final score.
+  game that goes to extra time or penalties is graded on the two halves' score, not ESPN's final score. Soccer
+  player props count only goals and assists up to 90' (plus stoppage time). Kalshi's player markets count extra
+  time, so in a knockout tie that goes to extra time its price and DraftKings' aren't quite the same bet.
+- Soccer props are graded from ESPN's stats. DraftKings grades from its own data provider, which can rarely
+  disagree (a deflected shot, a disputed assist).
 - **Since early December 2026 FotMob refuses all automated requests (HTTP 401)**, from GitHub and from the PC
   alike, and OddSea doesn't try to get around that. Until it's back (or another source replaces it), soccer
   lineups and absences aren't known outside the Premier League (FPL still covers its injuries); each soccer game

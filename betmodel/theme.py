@@ -61,6 +61,16 @@ PAGE_JS = """
   document.addEventListener('shown.bs.tab', function () {
     if (window.scrollY > 0) window.scrollTo({top: 0, behavior: 'auto'});
   });
+  // a soccer game's player-props board: its team and stat chips pick which table shows
+  window.bmProps = function (b, kind) {
+    var box = b.closest('.pboard'); if (!box) return;
+    box.setAttribute('data-' + kind, b.getAttribute('data-v'));
+    var t = box.getAttribute('data-team'), s = box.getAttribute('data-stat');
+    box.querySelectorAll('.pteam').forEach(function (x) {
+      x.style.display = x.getAttribute('data-team') === t && x.getAttribute('data-stat') === s ? '' : 'none';
+    });
+    b.parentNode.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x === b); });
+  };
 })();
 """
 
@@ -389,6 +399,12 @@ table.bk td small { color: var(--muted); display: block; font-size: .76rem; marg
 table.props tr.pgroup td { background: var(--surface-2); padding-top: 11px; }
 table.props tr.pgroup td small { display: inline; margin-left: 8px; }
 table.props td .kchip { margin-right: 2px; }
+table.props td .ms { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; row-gap: 2px; }
+table.props td .ms + .ms { margin-top: 4px; }
+table.props td .ms .k { color: var(--muted); font-weight: 700; min-width: 3.2em; }
+table.props td .ms i { font-style: normal; color: var(--muted); font-size: .78rem; white-space: nowrap; }
+table.props td .ms i.v { color: var(--good-ink); font-weight: 700; }
+.pboard .pstats { margin-top: 6px; }
 .ev-pos { color: var(--good-ink); font-weight: 800; }
 .ev-neg { color: var(--muted); }
 .inj { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

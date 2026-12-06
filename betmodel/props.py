@@ -206,18 +206,22 @@ def send_dk() -> str:
     if not (rp and tk):
         return "GitHub isn't set up on this PC (keys.bat)"
     offers, errs = _dk_direct()
-    try:  # soccer goalscorer prices too (props_soccer): DraftKings refuses GitHub's servers for those as well
+    try:  # soccer player props too (props_soccer): DraftKings refuses GitHub's servers for those as well
         from . import props_soccer as PSO
-        soccer, _ = PSO.dk_offers(list(PSO.DK_LEAGUES))
+        soccer, _ = PSO.dk_offers(list(PSO.DK_LEAGUES), PSO.STATS_ALL)
     except Exception:
         soccer = []
     if not offers and not soccer:
         return "DraftKings listed no props" + (f" ({errs[0]})" if errs else "")
     now = pd.Timestamp.now(tz="UTC")
+    goal = [o for o in soccer if (o.get("stat") or "goal") == "goal"]
+    more = [o for o in soccer if (o.get("stat") or "goal") != "goal"]
     body = {"at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "cols": SHARED_COLS,
             "rows": [[str(o[c]) if c == "kickoff" else o[c] for c in SHARED_COLS] for o in offers],
-            "soccer_cols": SOCCER_COLS,
-            "soccer": [[str(o[c]) if c == "kickoff" else o[c] for c in SOCCER_COLS] for o in soccer]}
+            "soccer_cols": SOCCER_COLS,  # goalscorers, as before (what older code on GitHub reads)
+            "soccer": [[str(o[c]) if c == "kickoff" else o[c] for c in SOCCER_COLS] for o in goal],
+            "soccer_more_cols": SOCCER_MORE_COLS,  # assists, score or assist, shots, shots on target
+            "soccer_more": [[str(o[c]) if c == "kickoff" else o[c] for c in SOCCER_MORE_COLS] for o in more]}
     tmp = Path(tempfile.mkdtemp(prefix="oddsea-props-"))
     try:
         p = tmp / f"{SHARED}-{now:%Y%m%dT%H%M%SZ}.json.gz"
@@ -226,7 +230,8 @@ def send_dk() -> str:
         cloud._prune_assets(rp, SHARED, 2, tk)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return f"Sent {len(offers):,} DraftKings NFL prop prices and {len(soccer):,} soccer goalscorer prices to GitHub"
+    return (f"Sent {len(offers):,} DraftKings NFL prop prices and {len(soccer):,} soccer prop prices "
+            f"({len(goal):,} goalscorer) to GitHub")
 
 
 AUTO_RUN_H = 6     # with each send, the PC starts a model run on GitHub when a game kicks off within this many hours
@@ -279,6 +284,7 @@ def maybe_start_run() -> str:
 
 
 SOCCER_COLS = ["comp", "dk_home", "dk_away", "kickoff", "player", "side_team", "k", "odds"]
+SOCCER_MORE_COLS = SOCCER_COLS + ["stat"]
 _SHARED_BODY: dict = {}
 
 
@@ -310,7 +316,8 @@ def _shared_body():
 
 
 def _shared_rows(kind: str = "soccer") -> tuple[list[dict], float | None]:
-    """The soccer goalscorer prices the PC sent (as props_soccer.dk_offers returns them), and how old they are."""
+    """The soccer prop prices the PC sent (as props_soccer.dk_offers returns them), and how old they are: kind
+    'soccer' for the goalscorers, 'soccer_more' for the other stats (each row says which)."""
     body, age = _shared_body()
     if not body:
         return [], age

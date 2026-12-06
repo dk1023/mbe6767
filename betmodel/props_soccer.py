@@ -1,10 +1,17 @@
-"""Soccer player props: anytime goalscorer and 2+ goals, DraftKings' prices against Kalshi's and the simulation.
+"""Soccer player props: goalscorers (anytime, 2+), assists, score or assist, shots and shots on target -
+DraftKings' prices against Kalshi's where Kalshi lists them, with a model's chance beside every one.
 
-  DraftKings  its public sportsbook feed: Anytime Goalscorer and 2+ Goals for the Premier League, La Liga and Serie A
+  DraftKings  its public sportsbook feed: Anytime Goalscorer and 2+ Goals, Player Assists, Player to Score or Assist,
+              Player Shots and Player Shots on Target (1+, 2+, ...) for the Premier League, La Liga and Serie A
               (Champions and Europa League when it posts them). Like the NFL props it refuses GitHub's servers, so
               the PC sends these too.
-  Kalshi      its goalscorer ladders ('1+ goals', '2+'), which open around match day and are often thin: only tight
-              quotes count, as everywhere else.
+  Kalshi      its goalscorer ladders ('1+ goals', '2+'), and for the Premier and Champions League assists ('1+') and
+              score-or-assist (yes / no); they open around match day and are often thin: only tight quotes count,
+              as everywhere else. No exchange lists shots or shots on target: those are information only, with
+              DraftKings' prices logged against the model (soccer_stats) to test it.
+  Model       soccer_stats: each player's shots, shots on target, goals and assists per 90 from ESPN's box scores
+              (this season and last) times his expected minutes, scaled to the opponent. For goals the simulation
+              below is used while its FotMob data loads, else this model.
   Simulation  each player's expected goals per 90 (FotMob, recent matches counting more, pulled toward his
               position's when he has few minutes) times his expected minutes (his share of his team's recent
               minutes), scaled to how many goals the model expects his team to score in this match. His team's
@@ -44,8 +51,17 @@ DK_API = "https://sportsbook-nash.draftkings.com/api/sportscontent/dkusny/v1"
 DK_LEAGUES = {"EPL": 40253, "LALIGA": 40031, "SERIEA": 40030, "UCL": 40685, "UEL": 41410}
 DK_GOAL = (537, 16604)                       # category, subcategory: Goalscorer
 DK_KINDS = {"Anytime Goalscorer": 1, "2+ Goals": 2}
+# the other player props: category, subcategory, and the market type listed there (its selections are '1+', '2+'...)
+DK_MORE = {"assist": (1714, 16863, "Player Assists"), "soa": (537, 19814, "Player Goals + Assists"),
+           "shots": (1113, 16868, "Player Shots"), "sot": (1113, 16861, "Player Shots on Target")}
+STATS_ALL = ("goal", "assist", "soa", "shots", "sot")
 K_SERIES = {"EPL": "KXEPLGOAL", "LALIGA": "KXLALIGAGOAL", "SERIEA": "KXSERIEAGOAL", "UCL": "KXUCLGOAL",
             "UEL": "KXUELGOAL"}
+K_MORE = {"assist": {"EPL": "KXEPLAST", "UCL": "KXUCLAST"},    # '1+' ladders, like the goalscorers'
+          "soa": {"EPL": "KXEPLSOA", "UCL": "KXUCLSOA"}}       # yes / no: score or assist
+BET_STATS = ("goal", "assist", "soa")    # the ones an exchange prices, so the ones that can be bets
+STAT_WORDS = {"goal": "goalscorer", "assist": "assists", "soa": "score-or-assist", "shots": "shots",
+              "sot": "shots-on-target"}
 RULES = {"min_odds": 1.40, "max_odds": 6.0, "min_prob_gap": 0.010, "max_edge": 0.15, "per_game": 3, "max_units": 1.0}
 HALF_LIFE = 8.0      # matches
 PRIOR_90S = 3.0      # a player's xG per 90 is pulled toward his position's by this many full matches
@@ -57,14 +73,32 @@ def min_edge(cfg: dict) -> float:
 
 
 # ------------------------------------------------------------------------------------------------ prices
-def _parse_dk(js: dict, comp: str) -> list[dict]:
+def _milestone(s: dict) -> int | None:
+    """A milestone selection's k: '2+' -> 2."""
+    try:
+        v = s.get("milestoneValue")
+        if v is not None:
+            return int(round(float(v)))
+    except (TypeError, ValueError):
+        pass
+    m = re.match(r"\s*(\d+)\s*\+", str(s.get("label") or ""))
+    return int(m.group(1)) if m else None
+
+
+def _parse_dk(js: dict, comp: str, stat: str = "goal") -> list[dict]:
     events = {}
     for e in js.get("events") or []:
         teams = {p.get("venueRole"): p.get("name") for p in e.get("participants") or []}
         if teams.get("Home") and teams.get("Away"):
             events[str(e.get("id"))] = (teams["Home"], teams["Away"], _ko(e.get("startEventDate")))
-    markets = {str(m.get("id")): (str(m.get("eventId")), DK_KINDS.get((m.get("marketType") or {}).get("name") or ""))
-               for m in js.get("markets") or []}
+    want = DK_MORE[stat][2] if stat != "goal" else None
+    markets = {}
+    for m in js.get("markets") or []:
+        t = (m.get("marketType") or {}).get("name") or ""
+        if stat == "goal":
+            markets[str(m.get("id"))] = (str(m.get("eventId")), DK_KINDS.get(t))
+        elif t == want:  # k from each selection ('1+', '2+'...)
+            markets[str(m.get("id"))] = (str(m.get("eventId")), 0)
     out = []
     for s in js.get("selections") or []:
         mk = markets.get(str(s.get("marketId")))
@@ -77,38 +111,49 @@ def _parse_dk(js: dict, comp: str) -> list[dict]:
             dec = float(s.get("trueOdds"))
         except (TypeError, ValueError):
             continue
+        k = mk[1] or _milestone(s)
+        if not k or dec <= 1:
+            continue
         h, a, ko = events[mk[0]]
         role = players[0].get("venueRole")
         out.append({"comp": comp, "dk_home": h, "dk_away": a, "kickoff": ko, "player": players[0].get("name"),
                     "pn": norm(players[0].get("name")), "side_team": "home" if role == "HomePlayer" else "away",
-                    "k": mk[1], "odds": dec, "book": "draftkings"})
+                    "k": k, "odds": dec, "book": "draftkings", "stat": stat})
     return out
 
 
-def dk_offers(comps) -> tuple[list[dict], list[str]]:
-    """DraftKings' anytime / 2+ goals prices for these competitions' matches that haven't started."""
-    def one(c):
+def dk_offers(comps, stats=("goal",)) -> tuple[list[dict], list[str]]:
+    """DraftKings' player-prop prices (goalscorers, and the other stats asked for) for these competitions' matches
+    that haven't started. A list DraftKings doesn't have (404) is just empty."""
+    import urllib.error
+
+    def one(cs):
+        c, st = cs
+        cat, sub = DK_GOAL if st == "goal" else DK_MORE[st][:2]
         try:
-            cat, sub = DK_GOAL
-            return _parse_dk(_get(f"{DK_API}/leagues/{DK_LEAGUES[c]}/categories/{cat}/subcategories/{sub}"), c), None
+            return _parse_dk(_get(f"{DK_API}/leagues/{DK_LEAGUES[c]}/categories/{cat}/subcategories/{sub}"), c, st), None
+        except urllib.error.HTTPError as e:
+            return [], (None if e.code == 404 else f"{c} {STAT_WORDS.get(st, st)}: HTTPError {e.code}: {e.reason}")
         except Exception as e:
-            return [], f"{c}: {type(e).__name__}: {e}"
+            return [], f"{c} {STAT_WORDS.get(st, st)}: {type(e).__name__}: {e}"
     now = pd.Timestamp.now(tz="UTC").tz_localize(None)
     out, errs = [], []
-    with ThreadPoolExecutor(4) as ex:
-        for rows, err in ex.map(one, [c for c in comps if c in DK_LEAGUES]):
+    with ThreadPoolExecutor(6) as ex:
+        for rows, err in ex.map(one, [(c, st) for c in comps if c in DK_LEAGUES for st in stats]):
             out += [r for r in rows if r["kickoff"] is not None and r["kickoff"] > now]
             if err:
                 errs.append(err)
     return out, errs
 
 
-def kalshi_ladders(comps, resolve, errs: list | None = None) -> dict:
-    """{(home, away, player): {'series', 'steps': {k: (bid, ask, ticker)}}} from Kalshi's open goalscorer markets.
-    A competition whose list didn't load is noted in `errs` (it would otherwise look like '0 prices open')."""
+def kalshi_ladders(comps, resolve, errs: list | None = None, stat: str = "goal") -> dict:
+    """{(home, away, player): {'series', 'steps': {k: (bid, ask, ticker)}}} from Kalshi's open markets for a stat:
+    goalscorers and assists are '1+', '2+' ladders; score-or-assist is yes / no (k 1). A competition whose list
+    didn't load is noted in `errs` (it would otherwise look like '0 prices open')."""
+    series = K_SERIES if stat == "goal" else K_MORE.get(stat, {})
     out = {}
     for c in comps:
-        s = K_SERIES.get(c)
+        s = series.get(c)
         if not s:
             continue
         try:
@@ -121,7 +166,7 @@ def kalshi_ladders(comps, resolve, errs: list | None = None) -> dict:
                     break
         except Exception as e:
             if errs is not None:
-                errs.append(f"Kalshi's {c} goalscorer list didn't load ({type(e).__name__})")
+                errs.append(f"Kalshi's {c} {STAT_WORDS.get(stat, stat)} list didn't load ({type(e).__name__})")
             continue
         names = {}
         for m in ms:
@@ -133,7 +178,13 @@ def kalshi_ladders(comps, resolve, errs: list | None = None) -> dict:
                 except (SystemExit, Exception):
                     names[ev] = None
             game = names.get(ev)
-            if not game or m.get("floor_strike") is None:
+            if not game:
+                continue
+            if m.get("floor_strike") is not None:
+                k = int(round(float(m["floor_strike"]) + 0.5))
+            elif stat == "soa":  # 'Ruben Dias: score or assist?' - yes / no
+                k = 1
+            else:
                 continue
             try:
                 b, a = float(m["yes_bid_dollars"]), float(m["yes_ask_dollars"])
@@ -141,7 +192,7 @@ def kalshi_ladders(comps, resolve, errs: list | None = None) -> dict:
                 continue
             who = str(m.get("yes_sub_title") or "").split(":")[0].strip()
             rec = out.setdefault((game[0], game[1], norm(who)), {"series": s, "steps": {}})
-            rec["steps"][int(round(float(m["floor_strike"]) + 0.5))] = (b, a, m["ticker"])
+            rec["steps"][k] = (b, a, m["ticker"])
     return out
 
 
@@ -260,9 +311,20 @@ def chance(xg90: float, minutes: float, team_xg: float, team_avg: float, k: int)
 
 
 # ------------------------------------------------------------------------------------------------ the run step
+LINEUP_H = 3.0  # ESPN's lineups are looked for once kickoff is this close (hours); they're out about an hour before
+FOTMOB_STALE_D = 10  # the FotMob simulation is used for goals only while its newest match is this recent (days)
+STAT_ORDER = {s: i for i, s in enumerate(STATS_ALL)}
+
+
+def selection(player: str, stat: str, k: int) -> str:
+    return f"{player}|{stat}|OVER|{'any' if k == 1 else 'ms'}"
+
+
 def soccer_props(details: list, cfg: dict, resolve) -> tuple[list, list[str]]:
-    """Goalscorer props on this run's soccer matches: each match's board (d['sprops']), and the recommended ones."""
-    from . import props as NP, slate
+    """Soccer player props on this run's matches: each match's board (d['sprops']: every DraftKings price with the
+    model's chance and Kalshi's where it lists the prop), the recommended ones (goalscorers, assists and score or
+    assist that beat Kalshi's price), and the price log that tests the model against DraftKings (soccer_stats)."""
+    from . import props as NP, slate, soccer_stats as SS
     comps = sorted({d["comp"] for d in details if d.get("sport") == "soccer"})
     if not comps:
         return [], []
@@ -272,15 +334,26 @@ def soccer_props(details: list, cfg: dict, resolve) -> tuple[list, list[str]]:
                else "DraftKings listed none")
         return [], [f"Soccer props: none priced on this run ({why})"]
     byg = {(d["home"], d["away"]): d for d in details if d.get("sport") == "soccer"}
-    ladders = kalshi_ladders(comps, resolve, errs)
+    ladders = {st: kalshi_ladders(comps, resolve, errs, st) for st in BET_STATS}
+    now = pd.Timestamp.now(tz="UTC").tz_localize(None)
     try:
         sc = Scorers()
+        age = (now - sc.m["utc"].max()).days
+        if age > FOTMOB_STALE_D:  # FotMob stopped answering: its players' chances would be out of date
+            sc = None
+            errs.append(f"FotMob's data is {age} days old, so goal chances come from ESPN's history")
     except Exception as e:
         sc = None
         errs.append(f"simulation: {type(e).__name__}: {e}")
+    try:
+        model = SS.Model()
+        tids = model.team_ids(resolve)
+    except Exception as e:
+        model, tids = None, {}
+        errs.append(f"player model: {type(e).__name__}: {e}")
     me, unit = min_edge(cfg), cfg.get("unit", 10)
     have = NP._logged_props()
-    rosters, cands, n_games = {}, [], 0
+    rosters, cands, log, n_games, n_lu = {}, [], [], 0, 0
     for (dh, da), xs in pd.DataFrame(offers).groupby(["dk_home", "dk_away"]):
         try:
             h, a = resolve(dh), resolve(da)
@@ -292,6 +365,13 @@ def soccer_props(details: list, cfg: dict, resolve) -> tuple[list, list[str]]:
         n_games += 1
         xg = d.get("xg") or (None, None)
         lu = d.get("lineup") or {}  # FotMob's lineup for this match: predicted, or confirmed about an hour before
+        eid = (d.get("espn") or {}).get("espn_id")
+        ko = xs["kickoff"].min()
+        elu = None  # ESPN's lineups (both teams' starters), out about an hour before kickoff
+        if model is not None and eid and ko is not None and ko - now <= pd.Timedelta(hours=LINEUP_H):
+            elu = SS.lineup(d["comp"], eid)
+            n_lu += elu is not None
+        ids = {"home": tids.get(h), "away": tids.get(a)}
         rows = []
         for side, team in (("home", h), ("away", a)):
             if sc is not None and team not in rosters:
@@ -303,11 +383,15 @@ def soccer_props(details: list, cfg: dict, resolve) -> tuple[list, list[str]]:
                     tm = sc.m[(sc.m["home_id"] == tid) | (sc.m["away_id"] == tid)].tail(10)
                     tot = sc.a[(sc.a["team_id"] == tid) & sc.a["match_id"].isin(tm["id"])]["xg"].sum()
                     rosters[team] += (float(tot) / max(len(tm), 1),)
+            tid, oid = ids[side], ids["away" if side == "home" else "home"]
+            ros = model.roster(tid) if model is not None else {}
+            t_elu = (elu or {}).get(str(tid)) if tid else None
             for o in xs[xs["side_team"] == side].to_dict("records"):
-                r = {"player": o["player"], "team": team, "k": int(o["k"]), "odds": float(o["odds"]),
+                stat = o.get("stat") or "goal"
+                r = {"player": o["player"], "team": team, "stat": stat, "k": int(o["k"]), "odds": float(o["odds"]),
                      "kickoff": o["kickoff"], "p_sim": None, "lam": None, "kal": None}
                 ro = rosters.get(team)
-                if ro and ro[1] and xg[0] is not None:
+                if stat == "goal" and ro and ro[1] and xg[0] is not None:  # the FotMob simulation (goals)
                     hit = match_player(o["pn"], ro[1])
                     if hit:
                         per90, mins, pos, _ = ro[1][hit]
@@ -315,16 +399,30 @@ def soccer_props(details: list, cfg: dict, resolve) -> tuple[list, list[str]]:
                         r["p_sim"], r["lam"] = chance(per90, mins, team_xg, ro[2] if len(ro) > 2 else team_xg, r["k"])
                         r["pos"], r["mins"] = pos, mins
                         r["lineup"] = lu.get("type") if (lu.get(side) or {}).get("starters") else None
-                lad = ladders.get((h, a, o["pn"]))
-                st = (lad or {}).get("steps", {}).get(r["k"])
-                if st and 0 < st[0] <= st[1] < 1 and st[1] - st[0] <= MAX_GAP + 1e-9:
-                    b, aa, tk = st
-                    r["kal"], r["kal_lo"] = (b + aa) / 2, b
-                    r["kref"] = {"s": lad["series"], "t": [tk], "k": [r["k"]], "x": r["k"], "ko": str(o["kickoff"])}
-                    r["edge"] = r["kal"] * r["odds"] - 1
-                    r["edge_lo"] = b * r["odds"] - 1
+                hit = match_player(o["pn"], ros) if ros else None  # the ESPN model (every stat)
+                aid = ros.get(hit) if hit else None
+                if aid is not None:
+                    role = None
+                    if t_elu:
+                        role = "start" if aid in t_elu["start"] else "bench" if aid in t_elu["bench"] else "out"
+                    r.update(aid=aid, role=role)
+                    got = model.chance(aid, stat, r["k"], oid, side == "home", role) if role != "out" else None
+                    if got:
+                        r["p_mod"], r["lam_mod"], r["mins_mod"] = got
+                        g = model.p.at[aid, "grp"]
+                        r["grp"] = g if isinstance(g, str) else None
+                if stat in BET_STATS:
+                    lad = ladders[stat].get((h, a, o["pn"]))
+                    st = (lad or {}).get("steps", {}).get(r["k"])
+                    if st and 0 < st[0] <= st[1] < 1 and st[1] - st[0] <= MAX_GAP + 1e-9:
+                        b, aa, tk = st
+                        r["kal"], r["kal_lo"] = (b + aa) / 2, b
+                        r["kref"] = {"s": lad["series"], "t": [tk], "k": [r["k"]], "x": r["k"], "ko": str(o["kickoff"])}
+                        r["edge"] = r["kal"] * r["odds"] - 1
+                        r["edge_lo"] = b * r["odds"] - 1
                 rows.append(r)
-        # the recommended ones: the NFL props' rules with soccer's minimum edge and prices up to +500
+        # the recommended ones: the NFL props' rules with soccer's minimum edge and prices up to +500; one per player
+        # (whatever the stat) and at most three a match
         gd = pd.Timestamp(d["date"]).strftime("%Y-%m-%d")
         logged = have.get((gd, h, a), {})
         picked = set()
@@ -333,82 +431,82 @@ def soccer_props(details: list, cfg: dict, resolve) -> tuple[list, list[str]]:
             ok = (r["edge"] >= me and r["edge_lo"] > 0 and r["edge"] <= RULES["max_edge"]
                   and RULES["min_odds"] <= r["odds"] <= RULES["max_odds"] and p - 1 / r["odds"] >= RULES["min_prob_gap"])
             pn = norm(r["player"])
-            sel = f"{r['player']}|goal|OVER|{'any' if r['k'] == 1 else 'ms'}"
+            sel = selection(r["player"], r["stat"], r["k"])
             if not ok or pn in picked or (logged.get(pn) not in (None, sel)) or len(set(logged) | picked) >= RULES["per_game"]:
                 continue
             picked.add(pn)
             r["rec"] = True
             units = min(slate.units_for(p, r["odds"], cfg), RULES["max_units"])
+            shown = r["p_sim"] if r["stat"] == "goal" and r["p_sim"] is not None else r.get("p_mod")
             cands.append({"sport": "soccer", "comp": d["comp"], "game_date": gd, "home": h, "away": a, "market": "PROP",
                           "selection": sel, "line": r["k"] - 0.5, "odds": r["odds"], "book": "draftkings",
                           "model_prob": p, "fair_odds": 1 / max(p, 1e-9), "edge": r["edge"],
                           "stake": round(units * unit, 2), "units": units, "source": "auto",
-                          "kref": json.dumps(r["kref"]), "player": r["player"], "stat": "goal", "side": "OVER",
+                          "kref": json.dumps(r["kref"]), "player": r["player"], "stat": r["stat"], "side": "OVER",
                           "kind": "any" if r["k"] == 1 else "ms", "p_raw": p, "p_mkt": p, "p_lo": r["kal_lo"],
-                          "edge_lo": r["edge_lo"], "team": r["team"], "src": src, "p_sim": r["p_sim"]})
-        d["sprops"] = sorted(rows, key=lambda r: (r["team"] != h, -(r["p_sim"] or 0), r["k"]))
-    notes = [f"Soccer props: {len(offers):,} DraftKings goalscorer prices on {n_games} matches"
-             + (f" ({src})" if src and src != "DraftKings" else "") + f", {sum(len(v['steps']) for v in ladders.values())} "
-             f"Kalshi goalscorer prices open, {len(cands)} clear the bar"]
+                          "edge_lo": r["edge_lo"], "team": r["team"], "src": src, "p_sim": shown})
+        d["sprops"] = sorted(rows, key=lambda r: (r["team"] != h, STAT_ORDER.get(r["stat"], 9),
+                                                  -((r["p_sim"] if r["stat"] == "goal" and r["p_sim"] is not None
+                                                     else r.get("p_mod")) or 0), r["player"], r["k"]))
+        log += [{"comp": d["comp"], "game_date": gd, "home": h, "away": a, "kickoff": r["kickoff"], "espn_id": eid,
+                 "team": r["team"], "team_id": ids["home" if r["team"] == h else "away"], "player": r["player"],
+                 "athlete_id": r.get("aid"), "stat": r["stat"], "k": r["k"], "odds": r["odds"], "p_model": r.get("p_mod"),
+                 "role": r.get("role"), "p_kal": r.get("kal"), "rec": r.get("rec")} for r in rows]
+    try:
+        SS.log_prices(log)
+    except Exception as e:
+        errs.append(f"price log: {type(e).__name__}: {e}")
+    by = pd.Series([o.get("stat") or "goal" for o in offers]).value_counts()
+    kal = {st: sum(len(v["steps"]) for v in ladders[st].values()) for st in BET_STATS}
+    n_mod = sum(1 for x in log if x["p_model"] is not None)
+    notes = [f"Soccer props: {len(offers):,} DraftKings prices on {n_games} matches ("
+             + ", ".join(f"{STAT_WORDS[s]} {int(by[s]):,}" for s in STATS_ALL if s in by.index)
+             + (f"; {src}" if src and src != "DraftKings" else "") + "); Kalshi has "
+             + ", ".join(f"{kal[s]} {STAT_WORDS[s]}" for s in BET_STATS) + " prices open; the player model priced "
+             f"{n_mod:,}" + (f" (ESPN lineups in for {n_lu} match{'es' if n_lu != 1 else ''})" if n_lu else "")
+             + f"; {len(cands)} clear the bar"]
     if errs:
         notes.append("Soccer props: " + "; ".join(errs[:2]))
     return cands, notes
 
 
 def _offers(comps):
-    """DraftKings' soccer goalscorer prices: straight from it, else (GitHub's servers) the ones the PC sent."""
-    offers, errs = dk_offers(comps)
+    """DraftKings' soccer prop prices: straight from it, else (GitHub's servers) the ones the PC sent."""
+    offers, errs = dk_offers(comps, STATS_ALL)
     if offers or not (errs and any("403" in e for e in errs)):
         return offers, errs, "DraftKings" if offers else ""
     try:
         from .props import _shared_rows
         rows, age = _shared_rows("soccer")
+        more, _ = _shared_rows("soccer_more")
     except Exception as e:
         return [], errs + [f"PC prices: {e}"], ""
+    rows = [dict(r, stat="goal") for r in rows] + [r for r in more if r.get("stat") in DK_MORE]
     if rows:
         return rows, [], f"sent from your PC {age:.0f} min before this run"
     return [], errs, ""
 
 
 def describe(p: dict) -> str:
+    """'Bukayo Saka to score', 'Saka 2+ goals', 'Saka to assist', 'Saka to score or assist', 'Saka 3+ shots'."""
     from .props import split_selection
-    player, _, _, kind = split_selection(p.get("selection")) if "player" not in p else (p["player"], "", "", p.get("kind"))
-    k = int(round(float(p.get("line", 0.5)) + 0.5))
+    player, stat, _, _ = split_selection(p.get("selection")) if "player" not in p else (p["player"], p.get("stat"), "", "")
+    stat = stat or "goal"
+    line = p.get("line")
+    k = int(round(float(line if line is not None and not pd.isna(line) else 0.5) + 0.5))
+    if stat == "assist":
+        return f"{player} to assist" if k <= 1 else f"{player} {k}+ assists"
+    if stat == "soa":
+        return f"{player} to score or assist" if k <= 1 else f"{player} {k}+ goals and assists"
+    if stat == "shots":
+        return f"{player} {k}+ shots"
+    if stat == "sot":
+        return f"{player} {k}+ shots on target"
     return f"{player} to score" if k <= 1 else f"{player} {k}+ goals"
 
 
 # ------------------------------------------------------------------------------------------------ grading
 ESPN_SOCCER = "https://site.api.espn.com/apis/site/v2/sports/soccer/{lg}/summary?event={eid}"
-
-
-def scorers(lg: str, eid) -> tuple[dict, set] | None:
-    """({player: goals}, players who took part) from ESPN once the match is final. Penalties count (ESPN calls them
-    'Penalty - Scored', with no 'goal' in the name); own goals and shootout kicks don't."""
-    key = f"espn:scorers2:{eid}"  # v2: the first version missed penalties
-    hit = db.cache_get(key, 24 * 400)
-    if hit is not None:
-        return hit["goals"], set(hit["played"])
-    js = _get(ESPN_SOCCER.format(lg=lg, eid=eid), ttl=60)
-    st = (((js.get("header") or {}).get("competitions") or [{}])[0].get("status") or {}).get("type") or {}
-    if not st.get("completed"):
-        return None
-    goals, played = {}, set()
-    for ev in js.get("keyEvents") or []:
-        t = str((ev.get("type") or {}).get("text") or (ev.get("type") or {}).get("type") or "").lower()
-        scored = ev["scoringPlay"] if isinstance(ev.get("scoringPlay"), bool) else ("goal" in t or "penalty - scored" in t)
-        if scored and "own" not in t and not ev.get("ownGoal") and not ev.get("shootout") and "shootout" not in t:
-            for part in (ev.get("participants") or [])[:1]:
-                nm = norm((part.get("athlete") or {}).get("displayName"))
-                if nm:
-                    goals[nm] = goals.get(nm, 0) + 1
-    for team in js.get("rosters") or []:
-        for p in team.get("roster") or []:
-            if p.get("starter") or p.get("subbedIn"):
-                played.add(norm((p.get("athlete") or {}).get("displayName")))
-    if not played:
-        return None
-    db.cache_put(key, {"goals": goals, "played": sorted(played)})
-    return goals, played
 
 
 def _espn_id(p) -> str | None:
@@ -424,24 +522,67 @@ def _espn_id(p) -> str | None:
         return None
 
 
+def counts(lg: str, eid) -> tuple[dict, set] | None:
+    """({player: (goals, assists)}, players who took part) in the 90 minutes and stoppage time (DraftKings' rule: extra
+    time and shootouts don't count), from each player's plays in ESPN's lineups once the match is final. Penalties
+    count; own goals don't. (Checked Dec 2026 on 80 finished matches: the same scorers as ESPN's key events in all
+    79 without extra time; in the one with it, the two extra-time goals are left out, as DraftKings leaves them.)"""
+    from .soccer_stats import _minute
+    key = f"espn:counts1:{eid}"
+    hit = db.cache_get(key, 24 * 400)
+    if hit is not None:
+        return {k: tuple(v) for k, v in hit["n"].items()}, set(hit["played"])
+    js = _get(ESPN_SOCCER.format(lg=lg, eid=eid), ttl=60)
+    st = (((js.get("header") or {}).get("competitions") or [{}])[0].get("status") or {}).get("type") or {}
+    if not st.get("completed"):
+        return None
+    et = any(x in str(st.get("name") or "").upper() for x in ("_AET", "_PEN"))
+    n, played = {}, set()
+    for team in js.get("rosters") or []:
+        for p in team.get("roster") or []:
+            if not (p.get("starter") or p.get("subbedIn")):
+                continue
+            nm = norm((p.get("athlete") or {}).get("displayName"))
+            played.add(nm)
+
+            def regular(pl):
+                m = _minute(pl.get("clock"))
+                return m <= 90 if m is not None else not et
+            g = sum(1 for pl in p.get("plays") or [] if pl.get("didScore") and not pl.get("ownGoal") and regular(pl))
+            a = sum(1 for pl in p.get("plays") or [] if pl.get("didAssist") and regular(pl))
+            if g or a:
+                n[nm] = (g, a)
+    if not played:
+        return None
+    db.cache_put(key, {"n": n, "played": sorted(played)})
+    return n, played
+
+
 def settle_pick(p, espn_index: dict | None):
-    """(status, score text, ...) for a goalscorer prop once ESPN has the match final, else None. Didn't play: void."""
+    """(status, score text, ...) for a soccer prop (goals, assists, score or assist) once ESPN has the match final,
+    else None. Didn't play: void."""
     from .espn import LEAGUES
     from .props import split_selection
-    player, _, _, _ = split_selection(p.selection)
+    player, stat, _, _ = split_selection(p.selection)
     e = (espn_index or {}).get(("soccer", p.home, p.away))
     if e and e.get("state") != "post":
         return None
-    eid = e["espn_id"] if e else _espn_id(p)  # scorers() itself waits until ESPN has the match final
+    eid = e["espn_id"] if e else _espn_id(p)  # counts() itself waits until ESPN has the match final
     if not eid:
         return None
-    got = scorers(LEAGUES.get(p.comp, "").split("/")[-1], eid)
+    got = counts(LEAGUES.get(p.comp, "").split("/")[-1], eid)
     if got is None:
         return None
-    goals, played = got
+    n, played = got
     pn = norm(player)
-    who = pn if pn in played or pn in goals else match_player(pn, {x: 1 for x in played | set(goals)})
+    who = pn if pn in played else match_player(pn, {x: 1 for x in played})
     if who is None:
         return "void", f"{player} didn't play: void", None, None, None
-    n, k = goals.get(who, 0), int(round(float(p.line) + 0.5))
-    return ("won" if n >= k else "lost"), f"{player}: {n} goal{'s' if n != 1 else ''}", None, None, None
+    g, a = n.get(who, (0, 0))
+    k = int(round(float(p.line) + 0.5))
+    s = lambda x, w: f"{x} {w}{'s' if x != 1 else ''}"  # noqa: E731
+    if stat == "assist":
+        return ("won" if a >= k else "lost"), f"{player}: {s(a, 'assist')}", None, None, None
+    if stat == "soa":
+        return ("won" if g + a >= k else "lost"), f"{player}: {s(g, 'goal')}, {s(a, 'assist')}", None, None, None
+    return ("won" if g >= k else "lost"), f"{player}: {s(g, 'goal')}", None, None, None

@@ -345,6 +345,11 @@ def _prune_db(con: sqlite3.Connection) -> None:
                     (str(utc - timedelta(days=10))[:19], str(utc - timedelta(days=200))[:19]))
     except sqlite3.OperationalError:
         pass  # no props logged yet
+    try:  # the soccer prop log (soccer_stats): a season's worth
+        con.execute("DELETE FROM soccer_prop_log WHERE kickoff < ?",
+                    (str(datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=240))[:19],))
+    except sqlite3.OperationalError:
+        pass  # nothing logged yet
     con.commit()
 
 

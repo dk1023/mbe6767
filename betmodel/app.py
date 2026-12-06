@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import datetime as _dt
 import json
+import re
 
 import numpy as np
 import pandas as pd
@@ -1357,50 +1358,92 @@ def soccer_detail(d, unit):
                   soccer_props_board(d), avail, note, class_="detail")
 
 
+SOCCER_PROP_TABS = [("goal", "Goals"), ("assist", "Assists"), ("soa", "Goal or assist"), ("shots", "Shots"),
+                    ("sot", "On target")]
+
+
+def soccer_prop_chance(r):
+    """The model's chance shown for a soccer prop: goals from the FotMob simulation while its data is fresh, the
+    rest (and goals otherwise) from the ESPN player model (soccer_stats)."""
+    if (r.get("stat") or "goal") == "goal" and r.get("p_sim") is not None:
+        return r["p_sim"]
+    return r.get("p_mod")
+
+
 def soccer_props_board(d):
-    """Goalscorer props, sportsbook style, a button per team: DraftKings' price, the simulation's chance (his share
-    of his team's expected goals), Kalshi's chance and value when it's open, BET where every rule passes."""
+    """Soccer player props, sportsbook style: a button per team and per prop (goals, assists, goal or assist, shots,
+    shots on target). Each player's DraftKings prices (1+, 2+, ...) with the model's chance if he plays, and Kalshi's
+    chance and value where Kalshi lists the prop; BET where every rule passes."""
     rows = [r for r in d.get("sprops") or [] if r.get("odds")]
     if not rows:
         return None
     hn, an = team_meta(d, "home")["name"], team_meta(d, "away")["name"]
-
-    def row(r):
-        what = "To score" if r["k"] == 1 else f"{r['k']}+ goals"
-        sim = (f"sim {r['p_sim']:.0%} · fair {amer(1 / max(r['p_sim'], 1e-9))}" + (f" · {r['lam']:.2f} xG"
-                                                                                   if r.get("lam") else "")
-               if r.get("p_sim") is not None else "sim: not enough minutes")
-        kal = (f"Kalshi {r['kal']:.0%} · value {O.spct(r['edge'])}" if r.get("kal") is not None else "Kalshi: not open")
-        mins = (f" · ~{r['mins']:.0f} min" + (f" ({r['lineup']} XI)" if r.get("lineup") else "")
-                if r.get("mins") is not None else "")
-        return ui.tags.tr(ui.tags.td(ui.tags.b(r["player"]),
-                                     ui.tags.small(what + (f" · {r['pos']}" if r.get("pos") else "") + mins)),
-                          ui.tags.td(amer(r["odds"]), style="white-space:nowrap"),
-                          ui.tags.td(ui.span("BET", class_="kchip rec") if r.get("rec") else None,
-                                     ui.tags.small(sim), ui.tags.small(kal)))
-
-    pick = ("(function(b){var box=b.closest('.pboard');box.querySelectorAll('.pteam').forEach(function(t)"
-            "{t.style.display=t.getAttribute('data-team')===b.getAttribute('data-team')?'':'none'});"
-            "box.querySelectorAll('.ptabs button').forEach(function(x){x.classList.toggle('on',x===b)})})(this)")
     sides = [(d["home"], hn), (d["away"], an)]
-    first = next((t for t, _ in sides if any(r["team"] == t for r in rows)), d["home"])
-    tabs = ui.div(*[ui.tags.button(nm, type="button", class_="on" if t == first else None, onclick=pick,
-                                   **{"data-team": t}) for t, nm in sides], class_="chips ptabs")
-    tables = [ui.div(ui.tags.table(
-        ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Player", "DraftKings", "Sim · Kalshi")])),
-        ui.tags.tbody(*[row(r) for r in rows if r["team"] == t]), class_="bk props")
-        if any(r["team"] == t for r in rows) else ui.div("No DraftKings goalscorer prices for this team.", class_="note"),
-        class_="pteam", style=None if t == first else "display:none", **{"data-team": t}) for t, _ in sides]
-    return ui.div(ui.h6("Player props: goalscorers"), tabs, *tables, ui.div(
-        "Sim: his chance from his expected goals per 90 (FotMob, recent matches counting more) and his expected "
-        "minutes, scaled to the goals the model expects his team to score here. Minutes come from the lineup when "
-        "there is one (a starter's usual minutes when he starts; a substitute's otherwise): confirmed about an hour "
-        "before kickoff, FotMob's predicted XI before that. Tested on 10,000 settled Kalshi goalscorer markets with "
-        "the lineups known, it's well calibrated and nearly as accurate as Kalshi (log-loss 0.247 vs 0.246), but not "
-        "more, so it's shown for information and doesn't veto. "
-        "Kalshi: its goalscorer prices open around match day; value is DraftKings' price at Kalshi's chance. BET: "
-        "beats Kalshi's price by your soccer minimum edge with every rule passing (prices up to +500); those are "
-        "tracked.", class_="note"), class_="sect pboard")
+    stats = [(s, lab) for s, lab in SOCCER_PROP_TABS if any((r.get("stat") or "goal") == s for r in rows)]
+    t0 = next((t for t, _ in sides if any(r["team"] == t for r in rows)), d["home"])
+    s0 = next((s for s, _ in stats if any(r["team"] == t0 and (r.get("stat") or "goal") == s for r in rows)), stats[0][0])
+
+    def label(st, k):
+        if st == "goal":
+            return "To score" if k == 1 else f"{k}+"
+        return "Yes" if st == "soa" and k == 1 else f"{k}+"
+
+    def chance_txt(p):   # the long shots' chances would round to "0%"
+        return "<1%" if p < 0.005 else ">99%" if p > 0.995 else f"{p:.0%}"
+
+    def player_row(name, xs):
+        r0, st = xs[0], xs[0].get("stat") or "goal"
+        bits = [str(r0.get("grp") or r0.get("pos") or "")]
+        mins = r0.get("mins_mod") if r0.get("mins_mod") is not None else r0.get("mins")
+        if r0.get("role") == "out":
+            bits.append("not in the squad")
+        elif mins is not None:
+            bits.append(f"~{mins:.0f} min" + {"start": " (starting)", "bench": " (on the bench)"}.get(r0.get("role"), ""))
+        lines = []
+        for r in sorted(xs, key=lambda x: x["k"]):
+            p = soccer_prop_chance(r)
+            lines.append(ui.div(
+                ui.span(label(st, r["k"]), class_="k"), ui.tags.b(amer(r["odds"])),
+                ui.tags.i(f"model {chance_txt(p)}") if p is not None else None,
+                ui.tags.i(f"Kalshi {r['kal']:.0%} · {O.spct(r['edge'])}", class_="v" if r.get("edge", 0) > 0 else None)
+                if r.get("kal") is not None else None,
+                ui.span("BET", class_="kchip rec") if r.get("rec") else None, class_="ms"))
+        return ui.tags.tr(ui.tags.td(ui.tags.b(name), ui.tags.small(" · ".join(b for b in bits if b))), ui.tags.td(*lines))
+
+    tables = []
+    for t, _ in sides:
+        for s, lab in stats:
+            by: dict = {}
+            for r in rows:
+                if r["team"] == t and (r.get("stat") or "goal") == s:
+                    by.setdefault(r["player"], []).append(r)
+            order = sorted(by.items(), key=lambda kv: (-(soccer_prop_chance(min(kv[1], key=lambda x: x["k"])) or 0), kv[0]))
+            body = (ui.tags.table(ui.tags.thead(ui.tags.tr(ui.tags.th("Player"), ui.tags.th("DraftKings · model · Kalshi"))),
+                                  ui.tags.tbody(*[player_row(n, v) for n, v in order]), class_="bk props")
+                    if order else ui.div(f"No DraftKings {lab.lower()} prices for this team.", class_="note"))
+            tables.append(ui.div(body, class_="pteam", style=None if (t, s) == (t0, s0) else "display:none",
+                                 **{"data-team": t, "data-stat": s}))
+    tabs = ui.div(*[ui.tags.button(nm, type="button", class_="on" if t == t0 else None, onclick="bmProps(this,'team')",
+                                   **{"data-v": t}) for t, nm in sides], class_="chips ptabs")
+    stabs = ui.div(*[ui.tags.button(lab, type="button", class_="on" if s == s0 else None, onclick="bmProps(this,'stat')",
+                                    **{"data-v": s}) for s, lab in stats], class_="chips ptabs pstats")
+    board = ui.div(ui.h6("Player props"), tabs, stabs, *tables, ui.div(
+        "DraftKings' price for each milestone, the model's chance if he plays, and Kalshi's chance and value where "
+        "Kalshi lists the prop (goalscorers; assists and goal-or-assist in the Premier and Champions League). The "
+        "model: his shots, shots on target, goals and assists per 90 from ESPN's box scores (this season and last) "
+        "times his expected minutes, scaled to the opponent; minutes from ESPN's lineup once it's out (about an hour "
+        "before kickoff), else his recent starts. On this season's matches it was calibrated (shots 1+: 48% said, "
+        "48% happened; assists 1+: 6.4% said, 6.2%). Goals use the FotMob simulation while its data is fresh. "
+        "DraftKings is usually well above the model: these prices are one-way with a big margin (its goalscorer "
+        "prices add up to about 3 scorers a team where the match model expects about 1.5 goals), and it prices bench "
+        "players as if they start. The model above DraftKings is rare; Results tracks whether those win more than "
+        "the price says. The model never makes a bet: BET means DraftKings beats Kalshi's price by your soccer "
+        "minimum edge with every rule passing (tracked). Shots have no exchange price, so they're never bets; their "
+        "prices are logged to test the model against DraftKings (Results).", class_="note"),
+        class_="sect pboard", **{"data-team": t0, "data-stat": s0})
+    # htmltools indents every tag on its own line; with thousands of price lines that's about half the board's
+    # size. Between these tags the spaces show nothing (the chips and price lines are flex rows), so they go.
+    return ui.HTML(re.sub(r">\s+<", "><", str(board)))
 
 
 # ---------------------------------------------------------------------------------- UI

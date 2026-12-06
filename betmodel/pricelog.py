@@ -481,6 +481,13 @@ def view():
         prop_card = props.price_view()
     except Exception:
         prop_card = None
+    try:  # soccer props (shots, assists...): the model against DraftKings' last prices
+        from . import soccer_stats
+        scard = soccer_stats.log_view()
+    except Exception:
+        scard = None
+    if scard is not None:
+        prop_card = tags.div(prop_card, scard) if prop_card is not None else scard
     try:
         from .slate import user_config
         advice = advice_view(user_config().get("min_edge"))

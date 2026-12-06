@@ -132,8 +132,22 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         notes.append(f"Soccer pricing failed on this run ({type(e).__name__}: {e}); showing the {len(kept)} soccer "
                      "games from the last run")
     spcands = []
-    try:  # soccer goalscorer props: like the NFL props, an extra that never costs the run its other bets
+    progress(0.87, "Soccer player props: ESPN player history, DraftKings vs Kalshi")
+    try:  # the players' match history (ESPN) behind the soccer prop model, and its price log's results
+        from . import soccer_stats
+        hn = soccer_stats.update()
+        if hn:
+            notes.append(hn)
+        n_sg = soccer_stats.grade_log()
+        if n_sg:
+            notes.append(f"Soccer prop log: {n_sg:,} DraftKings prices graded against what happened")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        notes.append(f"Soccer player history failed on this run ({type(e).__name__}: {e})")
+    try:  # soccer player props: like the NFL props, an extra that never costs the run its other bets
         from . import props_soccer
+        _attach_espn(details[n0:], espn_games, sm.teams)  # ESPN's match ids, for its lineups
         spcands, spnotes = props_soccer.soccer_props(details[n0:], cfg, lambda nm: ds.resolve_team(nm, sm.teams))
         notes += spnotes
     except Exception as e:
