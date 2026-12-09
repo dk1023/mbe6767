@@ -43,6 +43,7 @@ LIVE_JS = r"""
 (function () {
   var G = window.BM || [], LIVE = {}, lastFetch = 0, busy = false;
   var LABEL = {rec: 'RECOMMENDED', lean: 'LEAN', neg: 'LEAST-BAD'};
+  var OFFRX = /POSTPONE|CANCEL|ABANDON|SUSPEND|DELAY/i;  // ESPN says 'post' for these too: never a final
   function dayET(iso) { return new Date(iso).toLocaleDateString('en-CA', {timeZone: 'America/New_York'}).replace(/-/g, ''); }
   function dayUTC(iso) { return iso.slice(0, 10).replace(/-/g, ''); }
   function grade(b, hs, as) {
@@ -75,9 +76,11 @@ LIVE_JS = r"""
   }
   function apply(g) {
     var l = LIVE[g.eid]; if (!l) return;
-    var hs = parseInt(l.hs, 10), as = parseInt(l.as, 10), has = !isNaN(hs) && !isNaN(as) && l.state !== 'pre';
+    var hs = parseInt(l.hs, 10), as = parseInt(l.as, 10);
+    var has = !isNaN(hs) && !isNaN(as) && (l.state === 'in' || l.state === 'post');
     var card = document.getElementById('c' + g.i), det = document.getElementById('d' + g.i);
-    var stTxt = l.state === 'in' ? 'LIVE  ' + (l.detail || '') : (l.state === 'post' ? 'Final' : null);
+    var stTxt = l.state === 'in' ? 'LIVE  ' + (l.detail || '') : (l.state === 'post' ? 'Final' :
+      (l.state === 'off' && OFFRX.test(l.detail || '') ? l.detail : null));
     [card, det].forEach(function (el) {
       if (!el || !stTxt) return;
       var s = el.querySelector('.gstat');
@@ -154,13 +157,17 @@ LIVE_JS = r"""
       return fetch('https://site.api.espn.com/apis/site/v2/sports/' + p[0] + '/scoreboard?dates=' + p[1])
         .then(function (r) { return r.ok ? r.json() : {events: []}; }).catch(function () { return {events: []}; });
     })).then(function (all) {
-      all.forEach(function (js) {
+      all.forEach(function (js, i) {
+        var mins = keys[i].indexOf('football/') === 0 ? 140 : 95;  // the least time from kickoff to a result
         (js.events || []).forEach(function (e) {
           var c = (e.competitions || [])[0]; if (!c) return;
           var h = null, a = null;
           (c.competitors || []).forEach(function (t) { if (t.homeAway === 'home') h = t; else if (t.homeAway === 'away') a = t; });
-          var st = (e.status || {}).type || {};
-          LIVE[e.id] = {state: st.state, detail: st.shortDetail || st.detail, hs: h && h.score, as: a && a.score};
+          var st = (e.status || {}).type || {}, s = st.state, dt = st.shortDetail || st.detail || '';
+          // 'off': postponed / cancelled / abandoned, or shown as over before it could have been - no score, no grade
+          if (s === 'post' && (st.completed === false || OFFRX.test((st.name || '') + ' ' + dt) ||
+              (e.date && Date.now() < new Date(e.date).getTime() + mins * 60000))) s = 'off';
+          LIVE[e.id] = {state: s, detail: dt, hs: h && h.score, as: a && a.score};
         });
       });
       G.forEach(apply); liveResults(); stamp();

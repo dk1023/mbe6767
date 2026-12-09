@@ -19,6 +19,28 @@ NFL_ABBR = {"WSH": "WAS", "LAR": "LA", "JAC": "JAX"}  # ESPN -> nflverse
 # what failed on the last all_games() call, for the run notes (a dead feed would otherwise just mean "no games")
 _HEALTH: dict = {"failed": {}, "dk_errors": 0}
 HEALTH_PREFIX = "ESPN feed:"
+# the least time from kickoff to a result: ESPN showing a game as over sooner is a glitch, not a final (Dec 9 2026:
+# Vallecano v Ath Bilbao, a rescheduled match, showed as over at 0-0 four hours before kickoff and was graded so)
+MIN_LENGTH = {"soccer": pd.Timedelta(minutes=95), "nfl": pd.Timedelta(minutes=140)}
+OFF_WORDS = re.compile(r"POSTPONE|CANCEL|ABANDON|SUSPEND|DELAY", re.I)
+
+
+def played_final(st: dict, kickoff=None, sport: str = "soccer") -> bool:
+    """Whether an ESPN status block (status.type: state, completed, name, shortDetail) is a game played to its end.
+    ESPN's state is 'post' for postponed, cancelled and abandoned games too (not completed, score 0-0 or blank)."""
+    if st.get("state") != "post" or st.get("completed") is False:
+        return False
+    if OFF_WORDS.search(" ".join(str(st.get(k) or "") for k in ("name", "description", "shortDetail", "detail"))):
+        return False
+    k = db._utc(kickoff)
+    return k is None or pd.Timestamp.now(tz="UTC").tz_localize(None) >= k + MIN_LENGTH.get(sport, MIN_LENGTH["soccer"])
+
+
+def game_state(st: dict, kickoff=None, sport: str = "soccer") -> str | None:
+    """ESPN's state ('pre' / 'in' / 'post'), with 'off' for a game ESPN lists as over that wasn't played to its end
+    (postponed, cancelled, abandoned, or shown as over before it could have been): never graded or shown as final."""
+    s = st.get("state")
+    return "off" if s == "post" and not played_final(st, kickoff, sport) else s
 
 
 def health_note() -> str:
@@ -78,14 +100,20 @@ def scoreboard(comp: str, days: int = 4, dates: list | None = None) -> list[dict
         if "home" not in teams or "away" not in teams:
             continue
         st = e["status"]["type"]
-        rec = {"espn_id": e["id"], "comp": comp, "date_utc": pd.Timestamp(e["date"]).tz_convert(None),
-               "state": st.get("state"), "status": st.get("shortDetail") or st.get("detail"),
-               "espn_line": ((c.get("odds") or [None])[0] or {}).get("details"), "dk": _safe_dk(c)}
+        ko = pd.Timestamp(e["date"]).tz_convert(None)
+        state = game_state(st, ko, "nfl" if comp == "NFL" else "soccer")
+        status = st.get("shortDetail") or st.get("detail")
+        if state == "off" and not OFF_WORDS.search(str(status or "")):
+            # ESPN's word for it ('Postponed', 'Canceled'); none when it showed as over before it could have been
+            # (the pages then show the kickoff time)
+            status = st.get("description") if OFF_WORDS.search(str(st.get("description") or "")) else None
+        rec = {"espn_id": e["id"], "comp": comp, "date_utc": ko, "state": state, "completed": st.get("completed"),
+               "status": status, "espn_line": ((c.get("odds") or [None])[0] or {}).get("details"), "dk": _safe_dk(c)}
         # a soccer knockout decided in extra time / on penalties: bets settle on the 90 minutes (plus stoppage time),
         # so the score kept is the two halves' (ESPN's own score includes extra time)
         nm, sd = str(st.get("name") or "").upper(), str(st.get("shortDetail") or "").upper()
         # whole words only in the short text ('FT-Pens', 'AET'): 'SUSPENDED' has PEN in it
-        et = comp != "NFL" and st.get("state") == "post" and (
+        et = comp != "NFL" and state == "post" and (
             "_AET" in nm or "_PEN" in nm or re.search(r"\b(AET|PENS?)\b", sd) is not None)
         for side, t in teams.items():
             tm = t["team"]

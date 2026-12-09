@@ -7,6 +7,8 @@ bettor who consistently gets better prices than the sharp close is a winning bet
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -141,8 +143,8 @@ def lean_picks(d: pd.DataFrame) -> pd.DataFrame:
     return d[d["source"].isin(LEAN_SOURCES)] if len(d) else d
 
 
-def _started(d: dict) -> bool:
-    if d.get("final") or d.get("started") or (d.get("espn") or {}).get("state") in ("in", "post"):
+def _started(d: dict) -> bool:  # ('off': ESPN lists it as over but it wasn't played - postponed, say: no new bets)
+    if d.get("final") or d.get("started") or (d.get("espn") or {}).get("state") in ("in", "post", "off"):
         return True
     ko = d.get("kickoff")
     if ko is not None and pd.notna(ko):
@@ -246,7 +248,7 @@ def _espn_soccer_result(p, espn_games):
     if not espn_games:
         return None
     for e in espn_games:
-        if e["comp"] == "NFL" or e.get("state") != "post":
+        if e["comp"] == "NFL" or e.get("state") != "post" or e.get("completed") is False:
             continue
         if abs(pd.Timestamp(e["date_utc"]).normalize() - pd.Timestamp(p.game_date)) > pd.Timedelta(days=1):
             continue
@@ -279,7 +281,7 @@ def _final_from_index(p, espn_index):
     if not espn_index:
         return None
     e = espn_index.get((p.sport, p.home, p.away))
-    if not e or e.get("state") != "post":
+    if not e or e.get("state") != "post" or e.get("completed") is False:
         return None
     try:
         return int(e["home_score"]), int(e["away_score"])
@@ -320,18 +322,84 @@ def _grade_from_score(p, hs, as_):
     return ("won" if s > 0 else "lost" if s < 0 else "push", score, None, None, None)
 
 
+def _kickoffs() -> dict:
+    """{(sport, game_date, home, away): kickoff (UTC)} from the saved predictions."""
+    with db.connect() as con:
+        return {tuple(r[:4]): r[4] for r in con.execute(
+            "SELECT sport, game_date, home, away, kickoff FROM predictions WHERE kickoff IS NOT NULL")}
+
+
+def _could_be_over(p, kickoffs: dict) -> bool:
+    """False while a pick's game can't have finished yet by its own kickoff time, whatever a feed says."""
+    from .espn import MIN_LENGTH
+    k = db._utc(kickoffs.get((p.sport, str(p.game_date)[:10], p.home, p.away)))
+    return k is None or pd.Timestamp.now(tz="UTC").tz_localize(None) >= k + MIN_LENGTH.get(p.sport, MIN_LENGTH["soccer"])
+
+
+def _score_pair(p) -> tuple[int, int] | None:
+    """(home, away) from a graded pick's score text ('0-5'; NFL 'PIT 16 - PHI 19')."""
+    n = re.findall(r"\d+", str(p.score or ""))
+    if len(n) != 2:
+        return None
+    return (int(n[0]), int(n[1])) if p.sport == "soccer" else (int(n[1]), int(n[0]))
+
+
+def reopen_early_grades() -> int:
+    """Once (Dec 9 2026): picks graded before their game could have been over, on a score that isn't the game's
+    final, are reopened so that the next grading uses the real final. (ESPN showed Vallecano v Ath Bilbao, a
+    rescheduled match, as over at 0-0 four hours before kickoff; it finished 0-5.) Returns how many."""
+    flag = "repair:early-finals:v1"
+    if db.cache_get(flag, 24 * 3650) is not None:
+        return 0
+    from .espn import MIN_LENGTH
+    d = db.picks()
+    d = d[d["status"].isin(["won", "lost", "push"]) & (d["market"] != "PROP") & d["settled_at"].notna()]
+    kos = _kickoffs()
+    with db.connect() as con:
+        finals = {tuple(r[:4]): (int(r[4]), int(r[5])) for r in con.execute(
+            "SELECT sport, game_date, home, away, home_score, away_score FROM predictions WHERE state='post' "
+            "AND home_score IS NOT NULL AND away_score IS NOT NULL")}
+    n = 0
+    for p in d.itertuples():
+        key = (p.sport, str(p.game_date)[:10], p.home, p.away)
+        k = db._utc(kos.get(key))
+        try:  # settled_at is the grading machine's clock: New York time (the GitHub runs set it)
+            at = pd.Timestamp(p.settled_at).tz_localize(db.RUN_TZ, ambiguous="NaT", nonexistent="NaT")
+        except (TypeError, ValueError):
+            continue
+        if k is None or pd.isna(at):
+            continue
+        if at.tz_convert("UTC").tz_localize(None) >= k + MIN_LENGTH.get(p.sport, MIN_LENGTH["soccer"]):
+            continue  # graded once the game could have been over: left alone
+        fin, got = finals.get(key), _score_pair(p)
+        if fin is None or got is None or got == fin:
+            continue
+        db.update_pick(p.id, status="open", score=None, pnl=None, settled_at=None, close_odds=None, close_line=None,
+                       clv=None)
+        n += 1
+    db.cache_put(flag, {"at": db.now(), "reopened": n})
+    return n
+
+
 def settle(soccer_df: pd.DataFrame | None = None, nfl_games: pd.DataFrame | None = None,
            espn_games: list | None = None, espn_index: dict | None = None) -> list[str]:
     """Grade open picks. Uses football-data / nflverse when given (with closing-line value), otherwise
-    ESPN finals - so the free score update can grade without any paid data."""
+    ESPN finals - so the free score update can grade without any paid data. Never before a game could be over."""
     if soccer_df is not None or nfl_games is not None:
         _backfill_clv(soccer_df, nfl_games)
+    try:
+        n_re = reopen_early_grades()
+        if n_re:
+            print(f"  reopened {n_re} pick(s) graded before their game could have been over; grading them again")
+    except Exception as e:
+        print(f"  ! reopening early grades: {e}")
     open_ = db.picks("open")
     msgs = []
     today = pd.Timestamp.today().normalize()
+    kos = _kickoffs()
     for p in open_.itertuples():
         gd = pd.Timestamp(p.game_date)
-        if gd > today:
+        if gd > today or not _could_be_over(p, kos):
             continue
         res = None
         if p.market == "PROP":  # player props: the player's line in ESPN's box score (soccer: its goal events)

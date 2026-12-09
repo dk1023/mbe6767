@@ -188,10 +188,13 @@ def season_days(comp: str, ref_day: str) -> tuple[int | None, list[str]]:
 
 
 def day_events(comp: str, day: str) -> list[dict]:
-    """[{espn_id, date, state}] for one competition's matches on one day."""
+    """[{espn_id, date, state}] for one competition's matches on one day. A match ESPN lists as over that wasn't
+    played to its end (postponed, cancelled, abandoned, or over before it could have been) is 'off', not 'post'."""
+    from .espn import game_state
     js = _fetch(f"{ESPN}/{COMPS[comp]}/scoreboard?dates={day}")
     return [{"espn_id": str(e["id"]), "date": str(e.get("date") or "")[:16],
-             "state": ((e.get("status") or {}).get("type") or {}).get("state")} for e in js.get("events") or []]
+             "state": game_state((e.get("status") or {}).get("type") or {}, e.get("date"))}
+            for e in js.get("events") or []]
 
 
 def summary_rows(comp: str, espn_id) -> tuple[list[dict], list[dict]] | None:
@@ -216,6 +219,12 @@ def update(max_matches: int = 700, threads: int = 8) -> str:
     with db.connect() as con:
         con.executescript(SCHEMA)
     today = pd.Timestamp.now(tz="UTC").tz_localize(None).normalize()
+    flag = "repair:sstats-early:v1"
+    if db.cache_get(flag, 24 * 3650) is None:  # once (Dec 9 2026): a match ESPN showed as over before it was played
+        with db.connect() as con:  # (Vallecano v Ath Bilbao) used up its tries unplayed; recent ones get them back
+            n = con.execute("UPDATE soccer_espn_games SET tries=0 WHERE done=0 AND tries > 0 AND date >= ?",
+                            (str(today - pd.Timedelta(days=14))[:10],)).rowcount
+        db.cache_put(flag, {"at": db.now(), "retried": n})
     ts = today.strftime("%Y%m%d")
     errs, days = [], []
     for comp in COMPS:

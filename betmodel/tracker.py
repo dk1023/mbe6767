@@ -87,6 +87,8 @@ def _state(x: dict, gi: dict) -> str:
                           else f"{e.get('home_score')}-{e.get('away_score')}")
     if e.get("state") == "post":
         return "Final, grading at the next update"
+    if e.get("state") == "off" and e.get("status"):  # postponed / cancelled / abandoned (ESPN's word for it)
+        return str(e["status"])
     return pd.Timestamp(x["game_date"]).strftime("%a %d %b")
 
 

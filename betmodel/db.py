@@ -239,7 +239,8 @@ def save_prediction(p: dict) -> None:
     """Insert or refresh a game's pre-game prediction. From kickoff on (by the kickoff time, or ESPN's state when
     it says the game has started) the prediction is frozen: only the score and state are updated, and a run that
     no longer sees the game never blanks them."""
-    started = p.get("state") in ("in", "post") or kicked_off(p.get("kickoff"))
+    # ('off': ESPN lists the game as over but it wasn't played to its end - postponed, say: frozen while it says so)
+    started = p.get("state") in ("in", "post", "off") or kicked_off(p.get("kickoff"))
     with connect() as con:
         cur = con.execute("SELECT state FROM predictions WHERE sport=? AND home=? AND away=? AND game_date=?",
                           (p["sport"], p["home"], p["away"], p["game_date"])).fetchone()

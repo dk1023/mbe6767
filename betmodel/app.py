@@ -98,6 +98,8 @@ def status(d):
     st = e.get("state")
     if st == "in":
         return ui.span(f"LIVE  {e.get('status') or ''}", class_="live gstat")
+    if st == "off" and e.get("status"):  # postponed / cancelled / abandoned: ESPN's word for it, never "Final"
+        return ui.span(e["status"], class_="gstat")
     if st == "post" or d.get("final"):
         return ui.span("Final", class_="gstat")
     return ui.span(when(d), class_="gstat")

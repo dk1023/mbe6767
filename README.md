@@ -726,6 +726,11 @@ and `picks report|settle|export|delete --id N` are also available. Add `--log` t
   game that goes to extra time or penalties is graded on the two halves' score, not ESPN's final score. Soccer
   player props count only goals and assists up to 90' (plus stoppage time). Kalshi's player markets count extra
   time, so in a knockout tie that goes to extra time its price and DraftKings' aren't quite the same bet.
+- A bet is graded from ESPN only once ESPN marks the game completed, and never sooner than 95 minutes (soccer) or
+  140 minutes (NFL) after its kickoff. ESPN lists postponed, cancelled and abandoned games as over too: the pages
+  show ESPN's word for it ("Postponed"), and their bets stay open (void after 10 days if the game never comes).
+  (Dec 9 2026: ESPN showed Vallecano v Ath Bilbao, a rescheduled match, as over at 0-0 four hours before kickoff,
+  and its three bets were graded on that; they were regraded on the real 0-5.)
 - Soccer props are graded from ESPN's stats. DraftKings grades from its own data provider, which can rarely
   disagree (a deflected shot, a disputed assist).
 - **Since early December 2026 FotMob refuses all automated requests (HTTP 401)**, from GitHub and from the PC
