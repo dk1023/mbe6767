@@ -481,6 +481,7 @@ table.rtable tbody tr.lost:hover td { background: var(--bad-row-h); }
 table.rtable tr.won td:first-child { box-shadow: inset 3px 0 0 var(--good); }
 table.rtable tr.lost td:first-child { box-shadow: inset 3px 0 0 var(--bad); }
 table.rtable tr.push td:first-child { box-shadow: inset 3px 0 0 var(--line-2); }
+table.rtable tr.skipped td:first-child { box-shadow: inset 3px 0 0 var(--bad-line); }  /* stay away: not bet */
 table.rtable td small { display: block; color: var(--muted); }
 /* pick tracker: on a phone each bet is a card with labelled lines instead of a wide table row */
 @media (max-width: 600px) {
@@ -500,7 +501,7 @@ table.rtable td small { display: block; color: var(--muted); }
 }
 .res { display: inline-block; font-weight: 800; font-size: .68rem; letter-spacing: .05em; border-radius: 999px; padding: 2px 9px; line-height: 1.5; }
 .res.won { background: var(--hit); color: #fff; } .res.lost { background: var(--miss); color: #fff; }
-.res.push { background: var(--surface-3); color: var(--ink-2); }
+.res.push, .res.skip { background: var(--surface-3); color: var(--ink-2); }
 .pok { color: var(--good-ink); font-weight: 700; } .pbad { color: var(--bad-ink); font-weight: 700; }
 
 /* ================================================================== model history */

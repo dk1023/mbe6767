@@ -383,7 +383,8 @@ def _said(r) -> tuple[str, str]:
 
 def view(unit: float = 10.0, limit: int = 200):
     """The Results page: record up top, then a section per sport with every graded best bet
-    (green = hit, red = miss) and the running total if 1 unit had gone on each."""
+    (green = hit, red = miss) and the running total if 1 unit had gone on each. STAY AWAY games count as not
+    bet: they're in no record or profit total, only in 'Saved by staying away' (what betting them would have done)."""
     from htmltools import tags
     from . import engine
     from .odds import to_american
@@ -399,8 +400,15 @@ def view(unit: float = 10.0, limit: int = 200):
     def money(r):
         return f"{r['units']:+.2f}u ({usd(r['units'] * unit)})"
 
-    tot = bet_record(d)
-    ptot = pred_record(d)
+    def skipped_txt(r) -> str:
+        """What leaving the stay-away games alone did: 'skipping saved 5.60u' (or cost)."""
+        s = -r["units"]
+        return f"skipping {'saved' if s >= 0 else 'cost'} {abs(s):.2f}u ({usd(abs(s) * unit)})"
+
+    bet = d[~d["stay_away"]]  # stay-away games were never bet: left out of every record and profit total
+    tot = bet_record(bet)
+    sk = bet_record(d[d["stay_away"]])  # ...and shown only as what betting them would have done
+    ptot = pred_record(d)  # predictions aren't bets: every game counts
     pmod = pred_record(d, "pred_model_hit")
     rec = bet_record(d[d["source"] == "auto"])
     top = tags.div(
@@ -409,8 +417,11 @@ def view(unit: float = 10.0, limit: int = 200):
                           "beats the sharp price (the exchanges' mid prices, no vig; an exchange's own price is checked "
                           "against the other venues) by your minimum edge. Every other game shows the model's lean or "
                           "least-bad bet, which "
-                          "aren't expected to profit; STAY AWAY marks the ones where the model and the market were far "
-                          "apart before the game (the bet not to make). Profit assumes exactly 1 unit on every bet. The prediction column "
+                          "aren't expected to profit. STAY AWAY marks the ones where the model and the market were far "
+                          "apart before the game: those count as not bet, so they're in no record or profit here; "
+                          "'Saved by staying away' shows what betting them would have done (games before Dec 10 2026, "
+                          "when the label began, are marked by the same rule from their pre-game numbers). Profit "
+                          "assumes exactly 1 unit on every bet. The prediction column "
                           "is OddSea's call on who wins (soccer: home win / draw / away win): the model blended with "
                           "the market it saw before the game, about 90% market, which matched the books' closing line "
                           "on 5,000 past games. 'Model alone' is the model's own call. Only predictions made before "
@@ -420,15 +431,20 @@ def view(unit: float = 10.0, limit: int = 200):
                      (f"{money(rec)} at 1u each" + (f" · {rec['open']} open" if rec["open"] else "")) if rec["n"]
                      else f"{rec['open']} open, none graded yet",
                      tone=("pos" if rec["units"] >= 0 else "neg") if rec["n"] else None),
-                 kpi("Every game (incl. leans, least-bad, stay away)", _rec_txt(tot),
+                 kpi("Every bet (incl. leans & least-bad)", _rec_txt(tot),
                      f"{tot['hit']:.1%} hit · {tot['open']} still open" if tot["hit"] is not None else f"{tot['open']} open"),
-                 kpi("1 unit on every game", money(tot), f"ROI {O.spct(tot['roi'])} on {tot['n']} bets" if tot["roi"] is not None else "",
+                 kpi("1 unit on every bet", money(tot), f"ROI {O.spct(tot['roi'])} on {tot['n']} bets" if tot["roi"] is not None else "",
                      tone=("pos" if tot["units"] >= 0 else "neg") if tot["n"] else None),
+                 kpi("Saved by staying away", f"{-sk['units']:+.2f}u ({usd(-sk['units'] * unit)})" if sk["n"] else "-",
+                     (f"not bet: {_rec_txt(sk)} on {sk['n']} games" if sk["n"] else "")
+                     + (" · " if sk["n"] and sk["open"] else "") + (f"{sk['open']} to come" if sk["open"] else ""),
+                     tone=("pos" if sk["units"] <= 0 else "neg") if sk["n"] else None)
+                 if sk["n"] or sk["open"] else None,
                  kpi("Predictions right", f"{ptot['w']}-{ptot['l']}" if ptot["n"] else "-",
                      (f"{ptot['pct']:.0%} called the result" if ptot["pct"] is not None else "")
                      + (f" · model alone {pmod['w']}-{pmod['l']}" if pmod["n"] else "")),
                  *[kpi(lbl, _rec_txt(r), f"{money(r)}") for sp, lbl in SPORTS
-                   for r in [bet_record(d[d["sport"] == sp])] if r["n"]],
+                   for r in [bet_record(bet[bet["sport"] == sp])] if r["n"]],
                  class_="rkpis"))
     sections = [top]
     pb = prediction_bets()
@@ -467,21 +483,28 @@ def view(unit: float = 10.0, limit: int = 200):
         x = d[d["sport"] == sp]
         if x.empty:
             continue
-        r = bet_record(x)
+        r = bet_record(x[~x["stay_away"]])  # stay-away games were never bet
         kinds = []
-        groups = [(x["source"].eq(src) & ~x["stay_away"], cls, lab) for src, (cls, lab) in KINDS.items()]
-        for m, cls, lab in [*groups, (x["stay_away"], *AWAY)]:  # stay away: the bets it said to skip
-            kr = bet_record(x[m])
+        for src, (cls, lab) in KINDS.items():
+            kr = bet_record(x[x["source"].eq(src) & ~x["stay_away"]])
             if kr["n"] or kr["open"]:
                 kinds.append(tags.div(tags.span(lab, class_=f"kchip {cls}"),
                                       tags.b(f" {_rec_txt(kr)}" if kr["n"] else " -"),
                                       tags.span(f"  {kr['units']:+.2f}u" if kr["n"] else f"  {kr['open']} open",
                                                 class_="ku"), class_="kindrow"))
+        ks = bet_record(x[x["stay_away"]])  # what the skipped bets would have done
+        if ks["n"] or ks["open"]:
+            kinds.append(tags.div(tags.span(AWAY[1], class_=f"kchip {AWAY[0]}"),
+                                  tags.b(f" {_rec_txt(ks)}" if ks["n"] else " -"),
+                                  tags.span("  not bet" + (f" · {skipped_txt(ks)}" if ks["n"] else "")
+                                            + (f" · {ks['open']} to come" if ks["open"] else ""), class_="ku"),
+                                  class_="kindrow"))
         g = x[x["status"].isin(["won", "lost", "push"])].copy()
-        g["run"] = g["u1"].cumsum()
+        g["run"] = g["u1"].where(~g["stay_away"], 0.0).cumsum()  # a skipped game leaves the running total alone
         rows = []
         for t in g.iloc[::-1].head(limit).itertuples():
-            cls, lab = AWAY if t.stay_away else KINDS[t.source]
+            skip = bool(t.stay_away)
+            cls, lab = AWAY if skip else KINDS[t.source]
             res = {"won": "HIT", "lost": "MISS", "push": "PUSH"}[t.status]
             ms, bs = _said(t)
             pr = t.pred
@@ -501,10 +524,13 @@ def view(unit: float = 10.0, limit: int = 200):
                 tags.td(tags.span(lab, class_=f"kchip {cls}"), " ",
                         tags.b(f"{engine.describe_bet(t._asdict())} {amer(t.odds)}"),
                         tags.small(f"edge {O.spct(t.edge)}" if pd.notna(t.edge) else "")),
-                tags.td(tags.span(res, class_=f"res {t.status}")),
-                tags.td(f"{t.u1:+.2f}u"), tags.td(f"{t.run:+.2f}u"),
+                tags.td(tags.span("NOT BET", class_="res skip"),
+                        tags.small(f"would have {dict(won='hit', lost='missed', push='pushed')[t.status]}")) if skip
+                else tags.td(tags.span(res, class_=f"res {t.status}")),
+                tags.td("-", tags.small(f"{t.u1:+.2f}u if bet")) if skip else tags.td(f"{t.u1:+.2f}u"),
+                tags.td(f"{t.run:+.2f}u"),
                 pcell,
-                class_=f"rrow {t.status}"))
+                class_="rrow skipped" if skip else f"rrow {t.status}"))
         pr_ = pred_record(x)
         sections.append(tags.div(
             tags.div(tags.h4(label), tags.div(

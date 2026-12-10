@@ -181,7 +181,9 @@ The **Results** tab (in the app and on the phone page) shows one bet per finishe
   likely to happen (its own numbers, e.g. a favourite to win, or the underdog plus points when the
   model expects a close game)
 - **STAY AWAY** on a lean or least-bad game where the model and the market were far apart before
-  kickoff (below): the bet it would have been, and how it did, so the rule can be checked
+  kickoff (below). These count as not bet: they're in no record, profit or running total. Each row
+  still shows the bet it would have been and whether it would have hit, and a **Saved by staying
+  away** box adds up what betting them would have done, so the rule can be checked
 - a **prediction** column: the model's call with ✓ / ✗, and a "predictions right" record
 - **If you bet the prediction**: the bet the prediction points to in each market (the side it rates
   better than even: NFL winner on the moneyline, spread side, total side; soccer result and over/under
@@ -330,8 +332,8 @@ the game, pushes included.
 **The model's best bet on every other game** is still tracked, separately, at a notional 0.5 unit: *leans*
 (positive edge, below your minimum) and *least-bad* bets (every price is negative EV; the side the model
 dislikes least). They aren't expected to profit, so they're not in the Pick tracker: the Results page shows
-them for every finished game, with the price log under it. Stay-away games are tracked the same way, so their
-record shows whether skipping them was right.
+them for every finished game, with the price log under it. Stay-away games are logged the same way but count
+as not bet there: their own row and the "Saved by staying away" box show whether skipping them was right.
 
 Log a bet you actually placed:
 ```powershell

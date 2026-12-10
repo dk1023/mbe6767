@@ -827,9 +827,9 @@ def all_bets_table(games, onclick_for, unit, ran_at=None):
                "the outcome the model thinks is most likely to happen (often a favourite at a short price). Edges this "
                "small are mostly noise. STAY AWAY = a game that would be a lean or least-bad, but the model and the "
                "market are 7+ points apart on it (soccer) or 2.5+ points apart on the margin (NFL): one of them is "
-               "missing something, so don't risk a unit on it. Best bets are listed first. Leans, least-bad and "
-               "stay-away bets are tracked at 0.5u on the "
-               "Results page, kept apart from the RECOMMENDED record in the Pick tracker.",
+               "missing something, so don't risk a unit on it. Best bets are listed first. Leans and least-bad bets "
+               "are tracked at 0.5u on the Results page, kept apart from the RECOMMENDED record in the Pick tracker; "
+               "stay-away games are shown there as not bet.",
                class_="note"), class_="sect panel")
 
 
