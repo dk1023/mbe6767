@@ -14,8 +14,9 @@ edge more than Kalshi's price says, like every other bet, and also (PROP_RULES):
   * it still pays more at the worse side of Kalshi's bid/ask, so a wide quote can't make the edge
   * the price is between -250 and +300, and the edge isn't implausibly big (a stale or mismatched price)
   * the player isn't on the injury report (his prices move on news; a player who doesn't play is void)
-  * one prop per player and at most `per_game` per game (props on one game move together), staked like any other
-    bet but capped at `max_units` while the props record is new
+  * one prop per player and at most `per_game` per game (props on one game move together), staked by Kelly at
+    half the game bets' fraction (slate.prop_units: longer prices get less) and capped at `max_units` while the
+    props record is new
 There is no player model: the decision is the price check alone (the game model can't speak to one player).
 """
 from __future__ import annotations
@@ -1205,7 +1206,7 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
             players.add(x["pn"])
             picks_now.append(x)
         for x in picks_now:
-            units = min(slate.units_for(x["p_mkt"], x["odds"], cfg), float(r["max_units"]))
+            units = slate.prop_units(x["p_mkt"], x["odds"], cfg, float(r["max_units"]))
             cands.append({"sport": "nfl", "comp": "NFL", "game_date": gd, "home": h, "away": a, "market": "PROP",
                           "selection": selection(x), "line": x["line"], "odds": x["odds"], "book": x["book"],
                           "model_prob": x["p_mkt"], "fair_odds": 1 / max(x["p_mkt"], 1e-9), "edge": x["edge_mkt"],

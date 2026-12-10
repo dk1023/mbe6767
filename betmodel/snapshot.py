@@ -572,7 +572,8 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
     # recommended bets
     idx = {engine.game_id(d): i for i, d in enumerate(games)}
     cards = []
-    for p in engine.bettable(res):  # a recommendation whose game has kicked off stays on its game card
+    recs = engine.bettable(res)
+    for p in recs:  # a recommendation whose game has kicked off stays on its game card
         units = p.get("units") or p["stake"] / unit
         match = f"{p['away']} @ {p['home']}" if p["sport"] == "nfl" else f"{p['home']} v {p['away']}"
         gi = idx.get(f"{p['sport']}|{p['home']}|{p['away']}")
@@ -595,10 +596,10 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
                      class_="note"),
             class_=f"bm-card {p['sport']}", onclick=f"openGame({gi})" if gi is not None else None))
     earlier = A.earlier_block(res, unit, lambda i, d: f"openGame({i})")
-    bets = tags.div(*cards, class_="bm-cards") if cards else tags.div(
+    bets = tags.div(A.bets_head(recs, unit), tags.div(*cards, class_="bm-cards")) if cards else tags.div(tags.div(
         "No new bets cleared the minimum edge on this run." + (" Bets found earlier that are still open are just below."
                                                               if earlier else "")
-        + " The model's best bet on every game is further down.", class_="empty")
+        + " The model's best bet on every game is further down.", class_="empty"), A.bets_head([], unit))
     bets = tags.div(bets, earlier, A.price_checks_block(games), A.sim_picks_block(games),
                     A.all_bets_table(games, lambda i, d: f"openGame({i})", unit, res.ran_at))
 

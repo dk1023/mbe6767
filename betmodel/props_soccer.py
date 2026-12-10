@@ -436,7 +436,7 @@ def soccer_props(details: list, cfg: dict, resolve) -> tuple[list, list[str]]:
                 continue
             picked.add(pn)
             r["rec"] = True
-            units = min(slate.units_for(p, r["odds"], cfg), RULES["max_units"])
+            units = slate.prop_units(p, r["odds"], cfg, RULES["max_units"])
             shown = r["p_sim"] if r["stat"] == "goal" and r["p_sim"] is not None else r.get("p_mod")
             cands.append({"sport": "soccer", "comp": d["comp"], "game_date": gd, "home": h, "away": a, "market": "PROP",
                           "selection": sel, "line": r["k"] - 0.5, "odds": r["odds"], "book": "draftkings",

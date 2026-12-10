@@ -449,6 +449,11 @@ table.props td .ms i.v { color: var(--good-ink); font-weight: 700; }
 .bm-card .bet { font-size: 1.42rem; font-weight: 800; margin: 6px 0 2px; letter-spacing: -.02em; }
 .bm-card .stake { display: inline-flex; margin-top: 10px; background: var(--ink); color: var(--surface); border-radius: 999px;
   padding: 4px 12px; font-weight: 700; font-size: .84rem; font-variant-numeric: tabular-nums; }
+/* the box over the bets: how many, the total stake, the closing-price record */
+.bm-sum { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 12px 16px;
+  margin: 14px 0; box-shadow: var(--shadow-1); }
+.bm-sum .t { font-weight: 800; font-size: 1.02rem; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.bm-sum .s { color: var(--muted); font-size: .84rem; line-height: 1.5; margin-top: 3px; }
 .badge-new { background: #fde68a; color: #78350f; border-radius: 999px; padding: 1px 9px; font-weight: 800; font-size: .68rem; letter-spacing: .04em; }
 .badge-old { background: var(--surface-3); color: var(--ink-2); border-radius: 999px; padding: 1px 9px; font-size: .68rem; font-weight: 600; }
 table.allbets tr { cursor: pointer; }
@@ -658,6 +663,14 @@ body.snap { --sticky-top: 122px; }
   .inj { grid-template-columns: 1fr; }
   .gcard { padding: 12px 13px 11px; }
   .bm-cards { grid-template-columns: 1fr; }
+  /* the league and label filters: one row each that scrolls sideways, instead of five rows of wrapped buttons */
+  .chips.lchips, .chips.kchips, #league .shiny-options-group, #kind .shiny-options-group {
+    flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+    padding: 2px 2px 8px; }
+  .chips.lchips::-webkit-scrollbar, .chips.kchips::-webkit-scrollbar, #league .shiny-options-group::-webkit-scrollbar,
+  #kind .shiny-options-group::-webkit-scrollbar { display: none; }
+  .chips.lchips button, .chips.kchips button, #league label.radio-inline, #kind label.radio-inline { flex: none; }
+  .chips.lchips + .chips.kchips { margin-top: 0; }
   .rkpis { grid-template-columns: 1fr 1fr; gap: 10px; }
   .rkpi, .kpi { padding: 12px 13px; border-radius: 14px; }
   .rkpi .v, .kpi .v { font-size: 1.12rem; }

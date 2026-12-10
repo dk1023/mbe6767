@@ -72,6 +72,19 @@ def units_for(p, dec, cfg) -> float:
     return float(min(3.0, max(0.5, round(u * 2) / 2)))
 
 
+PROP_KELLY = 0.5  # player props stake at half the game bets' Kelly fraction (an eighth Kelly at the default quarter)
+
+
+def prop_units(p, dec, cfg, cap: float = 1.0) -> float:
+    """A player prop's stake: the same Kelly sizing at PROP_KELLY of the fraction, rounded to the nearest 0.5u,
+    between 0.5u and `cap` (1u while the props record is new). The old rule, Kelly capped at 1u, made nearly every
+    prop a flat 1u, so a +300 longshot got the same stake as a -110 prop; Kelly gives a longshot with the same edge
+    a smaller stake (its result swings far more), and this keeps that difference under the cap."""
+    dollars = cfg["bankroll"] * O.kelly(p, dec, cfg["kelly_fraction"] * PROP_KELLY, cfg["max_stake_pct"])
+    u = dollars / cfg.get("unit", 10)
+    return float(min(cap, max(0.5, round(u * 2) / 2)))
+
+
 def _stake(p, dec, cfg):
     """Dollar stake = units x unit size."""
     return round(units_for(p, dec, cfg) * cfg.get("unit", 10), 2)
