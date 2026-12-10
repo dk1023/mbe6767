@@ -196,12 +196,25 @@ def prediction_hit(pred: dict | None, hs, as_) -> bool | None:
 
 # ------------------------------------------------------------------ the model's best bet on every game
 KINDS = {"auto": ("rec", "RECOMMENDED"), "lean": ("lean", "LEAN"), "leastbad": ("neg", "LEAST-BAD")}
+AWAY = ("away", "STAY AWAY")  # a lean / least-bad bet on a game the model and the market were far apart on
 SPORTS = [("nfl", "NFL"), ("soccer", "Soccer")]
+
+
+def _stay_away(r) -> bool:
+    """STAY AWAY (picks.trap) from the stored pre-game prediction: a lean / least-bad bet on a game the model and
+    the market were at least picks.TRAP_GAP apart on before kickoff."""
+    from . import picks as PK
+    if r.source not in ("lean", "leastbad"):
+        return False
+    g = (PK.model_market_gap("soccer", (r.p_home, r.p_draw, r.p_away), (r.m_home, r.m_draw, r.m_away))
+         if r.sport == "soccer" else PK.model_market_gap("nfl", r.model_margin, r.market_margin))
+    return bool(g) and g[0] >= PK.TRAP_GAP.get(r.sport, np.inf) - 1e-9
 
 
 def best_bets() -> pd.DataFrame:
     """One bet per game: the recommended bet if there was one, otherwise the tracked lean / least-bad bet.
-    Adds u1 = profit if exactly 1 unit had been staked (won: odds - 1, lost: -1, push: 0)."""
+    Adds u1 = profit if exactly 1 unit had been staked (won: odds - 1, lost: -1, push: 0), and stay_away (the
+    game was a STAY AWAY: see picks.trap)."""
     d = db.picks()
     if d.empty:
         return d
@@ -219,6 +232,7 @@ def best_bets() -> pd.DataFrame:
         for c in cols:
             d[c] = np.nan
     d = d.sort_values(["game_date", "id"]).reset_index(drop=True)
+    d["stay_away"] = np.array([_stay_away(r) for r in d.itertuples()], dtype=bool)
     preds, hits, mhits = [], [], []
     for r in d.itertuples():
         hs, as_ = r.home_score, r.away_score
@@ -395,7 +409,8 @@ def view(unit: float = 10.0, limit: int = 200):
                           "beats the sharp price (the exchanges' mid prices, no vig; an exchange's own price is checked "
                           "against the other venues) by your minimum edge. Every other game shows the model's lean or "
                           "least-bad bet, which "
-                          "aren't expected to profit. Profit assumes exactly 1 unit on every bet. The prediction column "
+                          "aren't expected to profit; STAY AWAY marks the ones where the model and the market were far "
+                          "apart before the game (the bet not to make). Profit assumes exactly 1 unit on every bet. The prediction column "
                           "is OddSea's call on who wins (soccer: home win / draw / away win): the model blended with "
                           "the market it saw before the game, about 90% market, which matched the books' closing line "
                           "on 5,000 past games. 'Model alone' is the model's own call. Only predictions made before "
@@ -405,7 +420,7 @@ def view(unit: float = 10.0, limit: int = 200):
                      (f"{money(rec)} at 1u each" + (f" · {rec['open']} open" if rec["open"] else "")) if rec["n"]
                      else f"{rec['open']} open, none graded yet",
                      tone=("pos" if rec["units"] >= 0 else "neg") if rec["n"] else None),
-                 kpi("Every game (incl. leans & least-bad)", _rec_txt(tot),
+                 kpi("Every game (incl. leans, least-bad, stay away)", _rec_txt(tot),
                      f"{tot['hit']:.1%} hit · {tot['open']} still open" if tot["hit"] is not None else f"{tot['open']} open"),
                  kpi("1 unit on every game", money(tot), f"ROI {O.spct(tot['roi'])} on {tot['n']} bets" if tot["roi"] is not None else "",
                      tone=("pos" if tot["units"] >= 0 else "neg") if tot["n"] else None),
@@ -454,8 +469,9 @@ def view(unit: float = 10.0, limit: int = 200):
             continue
         r = bet_record(x)
         kinds = []
-        for src, (cls, lab) in KINDS.items():
-            kr = bet_record(x[x["source"] == src])
+        groups = [(x["source"].eq(src) & ~x["stay_away"], cls, lab) for src, (cls, lab) in KINDS.items()]
+        for m, cls, lab in [*groups, (x["stay_away"], *AWAY)]:  # stay away: the bets it said to skip
+            kr = bet_record(x[m])
             if kr["n"] or kr["open"]:
                 kinds.append(tags.div(tags.span(lab, class_=f"kchip {cls}"),
                                       tags.b(f" {_rec_txt(kr)}" if kr["n"] else " -"),
@@ -465,7 +481,7 @@ def view(unit: float = 10.0, limit: int = 200):
         g["run"] = g["u1"].cumsum()
         rows = []
         for t in g.iloc[::-1].head(limit).itertuples():
-            cls, lab = KINDS[t.source]
+            cls, lab = AWAY if t.stay_away else KINDS[t.source]
             res = {"won": "HIT", "lost": "MISS", "push": "PUSH"}[t.status]
             ms, bs = _said(t)
             pr = t.pred

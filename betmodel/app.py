@@ -299,7 +299,7 @@ def game_card(i, d, active, onclick=None):
     return ui.div(ui.div(*top, class_="gtop"), row(first, fs), row(second, ss), line, best_line(d),
                   class_="gcard active" if active else "gcard",
                   onclick=onclick or (f"bmActive({i}); " + click("pick_game", str(i)) + OPEN), id=f"c{i}",
-                  **{"data-comp": d["comp"]})
+                  **{"data-comp": d["comp"], "data-kind": game_kind(d)})
 
 
 # phones: the game page opens full-screen over the list (desktop shows it beside the list)
@@ -416,7 +416,56 @@ def sim_section(d):
                   class_="sect")
 
 
-KIND_LABEL = {"rec": "RECOMMENDED", "lean": "LEAN", "neg": "LEAST-BAD"}
+KIND_LABEL = {"rec": "RECOMMENDED", "lean": "LEAN", "neg": "LEAST-BAD", "away": "STAY AWAY"}
+# the game list, best bets first (picks.bet_kind), then games with no prices, then the ones under way or finished
+GROUPS = [("rec", "Recommended"), ("lean", "Lean"), ("neg", "Least-bad"), ("away", "Stay away"),
+          ("none", "No prices yet"), ("started", "Under way or finished")]
+GROUP_TITLE = dict(GROUPS)
+GROUP_RANK = {k: n for n, (k, _) in enumerate(GROUPS)}
+KIND_FILTER = [("ALL", "All bets"), ("rec", "Recommended"), ("lean", "Lean"), ("neg", "Least-bad"), ("away", "Stay away")]
+KIND_CHOICES = dict(KIND_FILTER)
+
+
+def kind_counts(games) -> dict:
+    """How many games have each label ('ALL': all of them), for the filter buttons."""
+    from collections import Counter
+    n = Counter(game_kind(d) for d in games)
+    n["ALL"] = len(games)
+    return n
+
+
+def kind_choices(counts: dict) -> dict:
+    """The label filter's buttons with how many games each has, e.g. 'Stay away 5'."""
+    return {k: f"{lab} {counts.get(k, 0)}" for k, lab in KIND_FILTER}
+AWAY_NOTE = ("When they disagree this much, one of them is missing something (often an injury or a lineup change) "
+             "and there's no telling which. Past lean and least-bad bets on games like this won 44% of the time where "
+             "the model said 62% (32 bets to Dec 9 2026, -36% at 1 unit each); on the other games they won 67% where "
+             "it said 60%. On these games the model's chance can't be trusted.")
+
+
+def away_text(d) -> str:
+    """Why a game is STAY AWAY, in words ('' when it isn't)."""
+    from . import picks as PK
+    t = PK.trap(d)
+    if not t:
+        return ""
+    g, i = t
+    if d["sport"] == "soccer":
+        what = [f"{team_meta(d, 'home')['name']} win", "a draw", f"{team_meta(d, 'away')['name']} win"][i]
+        return (f"The model and the market are {g * 100:.0f} points apart on this game: the model gives {what} "
+                f"{d['p_model'][i]:.0%}, the market {d['sharp_1x2'][i]:.0%}.")
+    return (f"The model and the market are {g:.1f} points apart on the margin: the model has "
+            f"{side_name(d, d['mu_model'])}, the market {side_name(d, d['mu_market'])}.")
+
+
+def away_short(d) -> str:
+    """'model and market 9 pts apart' for a STAY AWAY game's card ('' when it isn't one)."""
+    from . import picks as PK
+    t = PK.trap(d)
+    if not t:
+        return ""
+    return (f"model and market {t[0] * 100:.0f} pts apart" if d["sport"] == "soccer" else
+            f"model and market {t[0]:.1f} pts apart on the margin")
 
 
 _PRE = {"mtime": None, "rows": {}}
@@ -584,7 +633,8 @@ def _why_text(d, b, kind) -> str:
 def best_bet(d, cfg=None):
     """The model's single bet on a game, whether or not it clears the minimum edge.
     kind: rec (clears the minimum, tracked), lean (best value, positive edge below the minimum),
-    neg = least-bad (no price has value: the outcome the model thinks is MOST LIKELY)."""
+    neg = least-bad (no price has value: the outcome the model thinks is MOST LIKELY), away = stay away (a lean or
+    least-bad game the model and the market disagree on: 'base' says which, 'bet' is the one not to play)."""
     from . import picks as PK
     if d.get("started"):  # already under way when the model ran: a 'bet' now would be picked with hindsight
         return None
@@ -593,16 +643,35 @@ def best_bet(d, cfg=None):
         return None
     src, b = gb
     cfg = cfg or slate.user_config()
-    kind = {"auto": "rec", "lean": "lean", "leastbad": "neg"}[src]
-    units = slate.units_for(b["model_prob"], b["odds"], cfg) if kind != "neg" else 0.0
-    if kind == "lean":
-        units = 0.5
-    return {"kind": kind, "label": KIND_LABEL[kind], "bet": engine.describe_bet({**b, "home": d["home"], "away": d["away"]}),
+    base = {"auto": "rec", "lean": "lean", "leastbad": "neg"}[src]
+    kind = PK.bet_kind(d, src)
+    units = slate.units_for(b["model_prob"], b["odds"], cfg) if kind == "rec" else 0.5 if kind == "lean" else 0.0
+    return {"kind": kind, "base": base, "label": KIND_LABEL[kind],
+            "bet": engine.describe_bet({**b, "home": d["home"], "away": d["away"]}),
             "price": amer(b["odds"]), "book": BOOKS.get(b["book"], b["book"]), "venue_price": venue_price(b),
             "prices": prices_line(d, b), "edge": b["edge"],
             "prob": b["model_prob"], "fair": amer(1 / b["model_prob"]) if b["model_prob"] > 0 else "-", "units": units,
             "min_edge": cfg["min_edge"]["nfl" if d["sport"] == "nfl" else "soccer"],
-            "why": why_text(d, b, kind), "block": b.get("block") or ""}
+            "why": why_text(d, b, base), "block": b.get("block") or "",
+            "away": away_text(d) if kind == "away" else "", "away_short": away_short(d) if kind == "away" else ""}
+
+
+def game_kind(d) -> str:
+    """A game's label: its best bet's kind (rec / lean / neg / away), or 'none' (no bookable prices, or it had
+    already started when the model ran)."""
+    bb = best_bet(d)
+    return bb["kind"] if bb else "none"
+
+
+def card_group(d) -> str:
+    """Which part of the game list a game goes in: its label while it's still to come, then 'started'."""
+    return "started" if d.get("final") or _kicked(d) else game_kind(d)
+
+
+def order_games(items):
+    """(index, game) pairs best bets first: Recommended, Lean, Least-bad, Stay away, no prices yet; the games under
+    way or finished last. Kickoff order within each part (a run's games are in kickoff order)."""
+    return sorted(items, key=lambda x: GROUP_RANK[card_group(x[1])])
 
 
 def block_note(bb) -> str:
@@ -618,6 +687,9 @@ def best_line(d):
     bb = best_bet(d)
     if bb is None:
         return ui.div("Best bet: no bookable prices yet", class_="bline")
+    if bb["kind"] == "away":  # the reason first; the bet it would have been, muted, so it isn't read as a pick
+        return ui.div(ui.span(bb["label"], class_="kchip away"), ui.span(bb["away_short"].capitalize(), class_="bb"),
+                      ui.span(f"skip {bb['bet']} {bb['price']}", class_="bm"), result_chip(d), class_="bline")
     # least-bad: likely, but the price charges for it (its value is shown, so 'likely' isn't mistaken for 'good')
     extra = f"{bb['prob']:.0%} likely · value {O.spct(bb['edge'])}" if bb["kind"] == "neg" else f"edge {O.spct(bb['edge'])}"
     return ui.div(ui.span(bb["label"], class_=f"kchip {bb['kind']}"),
@@ -708,13 +780,22 @@ def all_bets_table(games, onclick_for, unit, ran_at=None):
         k = _kick_utc(d)  # started / finished: kept for a day when its bet was priced before kickoff
         return k is not None and engine.priced_before_kickoff(d) and now - k < pd.Timedelta(hours=30)
     items = [(i, d) for i, d in enumerate(games) if keep(d)]
+    # best bets first (Recommended, Lean, Least-bad, Stay away), the ones under way or finished last; by kickoff within
     items.sort(key=lambda x: (_kick_utc(x[1]) if _kick_utc(x[1]) is not None else pd.Timestamp(x[1]["date"])))
+    items = order_games(items)
     for i, d in items:
         bb = best_bet(d)
         match = f"{d['away']} @ {d['home']}" if d["sport"] == "nfl" else f"{d['home']} v {d['away']}"
         if bb is None:
             cells = [ui.tags.td(ui.span("NO PRICES", class_="kchip neg")), ui.tags.td("-"), ui.tags.td(""),
                      ui.tags.td(""), ui.tags.td("")]
+        elif bb["kind"] == "away":
+            cells = [ui.tags.td(ui.span(bb["label"], class_="kchip away")),
+                     ui.tags.td(ui.tags.b(bb["away_short"].capitalize()),
+                                ui.tags.small(f"Skip: {bb['bet']} {bb['price']} at {bb['book']}"),
+                                ui.tags.small("Why: " + bb["away"], class_="whys")),
+                     ui.tags.td(f"{bb['prob']:.1%}", ui.tags.small(f"fair {bb['fair']}")),
+                     ui.tags.td(ev_span(bb["edge"])), ui.tags.td("-")]
         else:
             stake = f"{bb['units']:g}u (${bb['units'] * unit:,.0f})" if bb["units"] else "-"
             cells = [ui.tags.td(ui.span(bb["label"], class_=f"kchip {bb['kind']}")),
@@ -744,7 +825,10 @@ def all_bets_table(games, onclick_for, unit, ran_at=None):
                "skipped. Logged and tracked. LEAN = the best-value side that didn't pass those checks: small stake at "
                "most. LEAST-BAD = no price has value, so this is "
                "the outcome the model thinks is most likely to happen (often a favourite at a short price). Edges this "
-               "small are mostly noise. Leans and least-bad bets are tracked at 0.5u on the "
+               "small are mostly noise. STAY AWAY = a game that would be a lean or least-bad, but the model and the "
+               "market are 7+ points apart on it (soccer) or 2.5+ points apart on the margin (NFL): one of them is "
+               "missing something, so don't risk a unit on it. Best bets are listed first. Leans, least-bad and "
+               "stay-away bets are tracked at 0.5u on the "
                "Results page, kept apart from the RECOMMENDED record in the Pick tracker.",
                class_="note"), class_="sect panel")
 
@@ -756,6 +840,16 @@ def reco_box(d, unit):
         if bb is None:
             return ui.div("This game had already started when the model ran, so there's no bet on it."
                           if d.get("started") else "No bookable prices for this game yet.", class_="note")
+        if bb["kind"] == "away":
+            was = "lean" if bb["base"] == "lean" else "least-bad bet"
+            return ui.div(ui.div(ui.span(bb["label"], class_="kchip away"), " Don't bet this game", class_="barlabel"),
+                          ui.div(bb["away_short"].capitalize(), class_="b"),
+                          ui.div(bb["away"]),
+                          ui.div(AWAY_NOTE, class_="note"),
+                          ui.div(f"Its {was} would have been {bb['bet']} {bb['price']} at {bb['book']}"
+                                 f"{bb.get('venue_price') or ''} (model gives it {bb['prob']:.1%}, edge "
+                                 f"{O.spct(bb['edge'])}): not worth risking a unit here.", class_="note"),
+                          class_="reco lean-box away")
         why = ((block_note(bb) or f"Below your {bb['min_edge']:.0%} minimum edge, so it isn't logged as a pick.")
                + f" If you play it, keep it to the minimum 0.5u (${0.5 * unit:,.2f})." if bb["kind"] == "lean" else
                "No price on this game has value, so this is the outcome the model thinks is most likely to happen. "
@@ -1485,6 +1579,7 @@ app_ui = ui.page_navbar(
                ui.input_action_button("run_m", "Run model", class_="btn-run-m"), class_="run-m-wrap"),
         ui.output_ui("run_status"),
         ui.input_radio_buttons("league", None, {"ALL": "All", **COMP_NAMES}, selected="ALL", inline=True),
+        ui.input_radio_buttons("kind", None, KIND_CHOICES, selected="ALL", inline=True),
         ui.layout_columns(ui.output_ui("game_list"), ui.output_ui("game_detail"),
                           col_widths={"sm": (12, 12), "lg": (5, 7)}),
         value="games",
@@ -1714,12 +1809,24 @@ def server(input, output, session):
     def run_status2():
         return status_chips()
 
-    def filtered():
+    def league_games():
         r = result()
         if r is None:
             return []
         lg = input.league()
         return [(i, d) for i, d in enumerate(r.games) if lg == "ALL" or d["comp"] == lg]
+
+    def filtered():
+        """The league's games with the chosen label, best bets first (the order the list shows them in)."""
+        k = input.kind()
+        return order_games([(i, d) for i, d in league_games() if k == "ALL" or game_kind(d) == k])
+
+    @reactive.effect
+    def _kind_counts():  # the label buttons show how many of the league's games have each label
+        n = kind_counts([d for _, d in league_games()])
+        with reactive.isolate():
+            sel = input.kind()
+        ui.update_radio_buttons("kind", choices=kind_choices(n), selected=sel, inline=True)
 
     @reactive.effect
     @reactive.event(input.pick_game)
@@ -1737,6 +1844,7 @@ def server(input, output, session):
             if engine.game_id(d) == target:
                 selected.set(i)
                 ui.update_radio_buttons("league", selected="ALL")
+                ui.update_radio_buttons("kind", selected="ALL")
                 ui.update_navs("nav", selected="games")
                 break
 
@@ -1760,15 +1868,19 @@ def server(input, output, session):
                           class_="empty")
         items = filtered()
         if not items:
-            return ui.div("No upcoming games for this league in the window.", class_="empty")
+            return ui.div("No games with this label for this league in the window." if input.kind() != "ALL"
+                          else "No upcoming games for this league in the window.", class_="empty")
         with reactive.isolate():  # tapping a card highlights it in the browser; don't redraw the whole list
             cur = current_index()
-        out, last_day = [], None
-        for i, d in items:
-            dk = day_key(d)
-            if dk != last_day:
-                out.append(ui.div(pd.Timestamp(dk).strftime("%A, %B %d").replace(" 0", " "), class_="daygroup"))
-                last_day = dk
+        n = {}
+        for _, d in items:
+            n[card_group(d)] = n.get(card_group(d), 0) + 1
+        out, last = [], None
+        for i, d in items:  # best bets first, under a heading per label (each card shows its kickoff day and time)
+            g = card_group(d)
+            if g != last:
+                out.append(ui.div(f"{GROUP_TITLE[g]} · {n[g]}", class_="daygroup"))
+                last = g
             out.append(game_card(i, d, i == cur))
         return ui.div(*out)
 

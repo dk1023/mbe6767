@@ -22,27 +22,44 @@ JS = """
 function tab(id, b){ document.querySelectorAll('.sec').forEach(s=>s.classList.remove('on'));
   document.getElementById(id).classList.add('on'); document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('on'));
   b.classList.add('on'); document.body.classList.remove('show-detail'); window.scrollTo(0,0); }
-function show(i){ document.querySelectorAll('.dsnap').forEach(e=>e.style.display='none');
+function pick(i){ document.querySelectorAll('.dsnap').forEach(e=>e.style.display='none');
   var d=document.getElementById('d'+i); if(d) d.style.display='block';
   document.querySelectorAll('.gcard').forEach(e=>e.classList.remove('active'));
-  var c=document.getElementById('c'+i); if(c) c.classList.add('active');
-  document.body.classList.add('show-detail'); var gd=document.getElementById('game_detail'); if(gd) gd.scrollTop=0; }
-function openGame(i){ tab('games', document.getElementById('tabgames')); show(i); }
+  var c=document.getElementById('c'+i); if(c) c.classList.add('active'); }
+function show(i){ pick(i); document.body.classList.add('show-detail');
+  var gd=document.getElementById('game_detail'); if(gd) gd.scrollTop=0; }
+function openGame(i){ resetF(); tab('games', document.getElementById('tabgames')); show(i); }
 function hsport(s, b){ document.querySelectorAll('.hchips button').forEach(x=>x.classList.remove('on')); b.classList.add('on');
   document.getElementById('h_nfl').style.display = s==='nfl'?'':'none';
   document.getElementById('h_soccer').style.display = s==='soccer'?'':'none'; }
+var F = {lg: 'ALL', k: 'ALL'};   // the game list's two filters: league and label (Recommended / Lean / ...)
+function applyF(){
+  var n = {ALL: 0}, cards = document.querySelectorAll('#game_list .gcard'), first = null;
+  cards.forEach(c=>{ var inLg = F.lg==='ALL' || c.dataset.comp===F.lg;
+    if (inLg) { n.ALL++; n[c.dataset.kind] = (n[c.dataset.kind]||0) + 1; }
+    var on = inLg && (F.k==='ALL' || c.dataset.kind===F.k);
+    c.style.display = on ? '' : 'none'; if (on && first===null) first = c; });
+  document.querySelectorAll('#games .kchips button').forEach(b=>{ var s=b.querySelector('.n'); if(s) s.textContent = n[b.dataset.k]||0; });
+  document.querySelectorAll('#game_list .daygroup').forEach(h=>{ var x=h.nextElementSibling, c=0;
+    while(x && !x.classList.contains('daygroup')){ if(x.classList.contains('gcard') && x.style.display!=='none') c++; x=x.nextElementSibling; }
+    h.style.display = c?'':'none'; var s=h.querySelector('.n'); if(s) s.textContent = c; });
+  var e=document.getElementById('kempty'); if(e) e.style.display = first ? 'none' : '';
+  var act=document.querySelector('#game_list .gcard.active');   // keep the open game one the list still shows
+  if (first && (!act || act.style.display==='none')) pick(first.id.slice(1)); }
 function league(l, b){ document.querySelectorAll('#games .lchips button').forEach(x=>x.classList.remove('on')); b.classList.add('on');
-  document.querySelectorAll('#game_list .gcard').forEach(c=>{ c.style.display = (l==='ALL'||c.dataset.comp===l)?'':'none'; });
-  document.querySelectorAll('#game_list .daygroup').forEach(h=>{ var n=h.nextElementSibling, any=false;
-    while(n && !n.classList.contains('daygroup')){ if(n.style.display!=='none') any=true; n=n.nextElementSibling; }
-    h.style.display = any?'':'none'; }); }
+  F.lg = l; applyF(); }
+function kindf(k, b){ document.querySelectorAll('#games .kchips button').forEach(x=>x.classList.remove('on')); b.classList.add('on');
+  F.k = k; applyF(); }
+function resetF(){ if (F.lg==='ALL' && F.k==='ALL') return;   // opening a game from another tab: show the whole list
+  var l=document.querySelector('#games .lchips button'), k=document.querySelector('#games .kchips button');
+  if (l) league('ALL', l); if (k) kindf('ALL', k); }
 """
 
 
 LIVE_JS = r"""
 (function () {
   var G = window.BM || [], LIVE = {}, lastFetch = 0, busy = false;
-  var LABEL = {rec: 'RECOMMENDED', lean: 'LEAN', neg: 'LEAST-BAD'};
+  var LABEL = {rec: 'RECOMMENDED', lean: 'LEAN', neg: 'LEAST-BAD', away: 'STAY AWAY'};
   var OFFRX = /POSTPONE|CANCEL|ABANDON|SUSPEND|DELAY/i;  // ESPN says 'post' for these too: never a final
   function dayET(iso) { return new Date(iso).toLocaleDateString('en-CA', {timeZone: 'America/New_York'}).replace(/-/g, ''); }
   function dayUTC(iso) { return iso.slice(0, 10).replace(/-/g, ''); }
@@ -117,23 +134,24 @@ LIVE_JS = r"""
     var box = document.getElementById('live_results'); if (!box) return;
     var done = G.filter(function (g) { return g.st !== 'post' && g.priced && g.res && g.bet; });
     if (!done.length) { box.innerHTML = ''; return; }
-    var w = 0, l = 0, p = 0, u = 0, pw = 0, pl = 0, rows = '';
+    var w = 0, l = 0, p = 0, u = 0, pw = 0, pl = 0, rows = '', nAway = 0;
     done.forEach(function (g) {
-      var r = g.res, ul = r === 'won' ? g.bet.o - 1 : (r === 'lost' ? -1 : 0);
-      if (r === 'won') w++; else if (r === 'lost') l++; else p++;
+      var r = g.res, away = g.bet.kind === 'away';   // stay away: shown, but never counted as a bet
+      var ul = away ? 0 : (r === 'won' ? g.bet.o - 1 : (r === 'lost' ? -1 : 0));
+      if (away) nAway++; else if (r === 'won') w++; else if (r === 'lost') l++; else p++;
       u += ul;
       var act = g.fh > g.fa ? 'H' : (g.fa > g.fh ? 'A' : 'D'), mk = '';
       if (g.pred) { if (act === g.pred) { pw++; mk = ' <span class="pok">✓</span>'; } else { pl++; mk = ' <span class="pbad">✗</span>'; } }
       rows += '<tr class="' + r + '"><td>' + g.match + '</td><td>' + scoreTxt(g, g.fh, g.fa) + '</td><td><span class="kchip ' +
         g.bet.kind + '">' + LABEL[g.bet.kind] + '</span> <b>' + g.bet.txt + '</b></td><td>' + chip(r) + '</td><td>' +
-        (ul >= 0 ? '+' : '') + ul.toFixed(2) + 'u</td><td>' + g.predtxt + mk + '</td></tr>';
+        (away ? 'skipped' : (ul >= 0 ? '+' : '') + ul.toFixed(2) + 'u') + '</td><td>' + g.predtxt + mk + '</td></tr>';
     });
     box.innerHTML = '<div class="rsec"><div class="shead"><h4>Finished since this page was published</h4><div class="srec">' +
       '<span class="big">' + w + '-' + l + (p ? '-' + p : '') + '</span><span class="' + (u >= 0 ? 'pos' : 'neg') + '">1u each: ' +
       (u >= 0 ? '+' : '') + u.toFixed(2) + 'u</span><span>predictions ' + pw + '-' + pl + '</span></div></div>' +
       '<div class="note">Live from ESPN. ' + (window.OS && OS.repo ? 'These join the records below at the next automatic ' +
       'update (within 30 minutes).' : 'These join the records below the next time the PC runs Update scores or Run model.') +
-      '</div>' +
+      (nAway ? ' Stay-away games show how their bet would have done; they are not in the 1u total.' : '') + '</div>' +
       '<div class="sect"><table class="bk rtable"><thead><tr><th>Game</th><th>Final</th><th>Best bet</th><th>Result</th>' +
       '<th>1u P/L</th><th>Prediction</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
   }
@@ -477,7 +495,7 @@ def live_data(res: engine.RunResult) -> list[dict]:
         if gb:
             src, b = gb
             bet = {"m": b["market"], "s": A.bet_side(d, b), "l": None if b.get("line") is None else float(b["line"]),
-                   "o": float(b["odds"]), "kind": {"auto": "rec", "lean": "lean", "leastbad": "neg"}[src],
+                   "o": float(b["odds"]), "kind": PK.bet_kind(d, src),
                    "txt": f"{engine.describe_bet({**b, 'home': d['home'], 'away': d['away']})} {A.amer(b['odds'])}"}
         pr = A.game_prediction(d)
         ko = A._kick_utc(d)
@@ -520,26 +538,36 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
     rp = cloud.repo() if (cloud.in_actions() or cloud.enabled()) else None  # a Run button only where runs can start
     unit = slate.user_config().get("unit", 10)
     games = res.games
-    # game list grouped by day
+    # game list: best bets first, under a heading per label (each card shows its kickoff day and time)
+    ordered = A.order_games(list(enumerate(games)))
+    first = ordered[0][0] if ordered else None
+    grp = {i: A.card_group(d) for i, d in ordered}
+    gn = {}
+    for g in grp.values():
+        gn[g] = gn.get(g, 0) + 1
     items, last = [], None
-    for i, d in enumerate(games):
-        dk = A.day_key(d)
-        if dk != last:
-            items.append(tags.div(pd.Timestamp(dk).strftime("%A, %B %d").replace(" 0", " "), class_="daygroup"))
-            last = dk
-        items.append(A.game_card(i, d, i == 0, onclick=f"show({i})"))
+    for i, d in ordered:
+        if grp[i] != last:
+            items.append(tags.div(A.GROUP_TITLE[grp[i]], " · ", tags.span(str(gn[grp[i]]), class_="n"), class_="daygroup"))
+            last = grp[i]
+        items.append(A.game_card(i, d, i == first, onclick=f"show({i})"))
+    items.append(tags.div("No games with this label for this league.", id="kempty", class_="empty", style="display:none"))
     details = []
     for i, d in enumerate(games):
         try:
             body = A.nfl_detail(d, unit) if d["sport"] == "nfl" else A.soccer_detail(d, unit)
         except Exception as e:
             body = tags.div(f"Could not draw this game: {e}", class_="empty")
-        details.append(tags.div(body, id=f"d{i}", class_="dsnap", style="" if i == 0 else "display:none"))
+        details.append(tags.div(body, id=f"d{i}", class_="dsnap", style="" if i == first else "display:none"))
 
     comps = sorted({d["comp"] for d in games}, key=lambda c: list(A.COMP_NAMES).index(c) if c in A.COMP_NAMES else 9)
     chips = tags.div(tags.button("All", class_="on", onclick="league('ALL', this)"),
                      *[tags.button(A.COMP_NAMES.get(c, c), onclick=f"league('{c}', this)") for c in comps],
                      class_="chips lchips")  # lchips: the league filter only, not a game's props team tabs
+    kn = A.kind_counts(games)  # kchips: the label filter (the counts follow the league filter)
+    kchips = tags.div(*[tags.button(lab, tags.span(str(kn.get(k, 0)), class_="n"), class_="on" if k == "ALL" else None,
+                                    onclick=f"kindf('{k}', this)", **{"data-k": k}) for k, lab in A.KIND_FILTER],
+                      class_="chips kchips")
 
     # recommended bets
     idx = {engine.game_id(d): i for i, d in enumerate(games)}
@@ -653,7 +681,7 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
                 class_="appbar"),
             tags.div(
                 stale,
-                tags.div(chips, tags.div(tags.div(*items, id="game_list"), tags.div(*details, id="game_detail"),
+                tags.div(chips, kchips, tags.div(tags.div(*items, id="game_list"), tags.div(*details, id="game_detail"),
                                          class_="layout"), id="games", class_="sec on"),
                 tags.div(bets, id="bets", class_="sec"),
                 tags.div(tags.div(id="live_results"), results_sec, id="results", class_="sec"),

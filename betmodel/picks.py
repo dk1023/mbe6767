@@ -122,6 +122,48 @@ def grade_simple(market: str, side: str, line, hs: int, as_: int) -> str:
     return "won" if v > 0 else "lost" if v < 0 else "push"
 
 
+# STAY AWAY: a game with no recommended bet where the model and the market are this far apart - soccer: on home win,
+# draw or away win (0.07 = 7 points); NFL: points of margin. One of them is missing something (often an injury or a
+# lineup) and there's no telling which. On the lean and least-bad bets to Dec 9 2026 (one per game, predictions saved
+# before kickoff only), these games' bets won 44% where the model said 62% (32 bets, -36% a unit, a loss in each of
+# the 4 weeks); the others won 67% where it said 60% (76 bets, +11%). Against the exchanges' closing prices the two
+# did about the same (-2% / -3%): the prices were no worse, the model's chance was what was wrong. Cut-offs picked
+# on these same bets (10 / 3 and 5 / 2 split them the same way).
+TRAP_GAP = {"soccer": 0.07, "nfl": 2.5}
+
+
+def model_market_gap(sport: str, model, market) -> tuple[float, int | None] | None:
+    """How far apart the model and the market are on a game: soccer, the most any of home win / draw / away win
+    differs (0.09 = 9 points) and which one (0 / 1 / 2); NFL, the points between their margins (and None).
+    None when either side is missing."""
+    try:
+        if sport == "soccer":
+            g = [abs(float(a) - float(b)) for a, b in zip(model, market)]
+            if len(g) != 3 or not np.isfinite(g).all():
+                return None
+            i = int(np.argmax(g))
+            return g[i], i
+        g = abs(float(model) - float(market))
+        return (g, None) if np.isfinite(g) else None
+    except (TypeError, ValueError):
+        return None
+
+
+def trap(d: dict) -> tuple[float, int | None] | None:
+    """The model-market gap when it makes a game a STAY AWAY (at least TRAP_GAP), else None."""
+    r = (model_market_gap("soccer", d.get("p_model"), d.get("sharp_1x2")) if d["sport"] == "soccer" else
+         model_market_gap("nfl", d.get("mu_model"), d.get("mu_market")))
+    return r if r and r[0] >= TRAP_GAP[d["sport"]] - 1e-9 else None
+
+
+def bet_kind(d: dict, src: str) -> str:
+    """A game bet's label: 'rec' (recommended), 'lean', 'neg' (least-bad), or 'away' (stay away: the lean or
+    least-bad bet of a game the model and the market disagree on - not worth risking a unit)."""
+    if src == "auto":
+        return "rec"
+    return "away" if trap(d) else {"lean": "lean", "leastbad": "neg"}[src]
+
+
 def game_bet(d: dict) -> tuple[str, dict] | None:
     """The one bet shown and tracked for a game: ('auto', recommended) / ('lean', best value under the
     minimum) / ('leastbad', most likely outcome when no price has value)."""

@@ -253,21 +253,25 @@ html.theme-anim *, html.theme-anim *::before, html.theme-anim *::after {
 .pagehint, .hintro { color: var(--muted); font-size: .88rem; margin: 2px 2px 12px; line-height: 1.55; max-width: 920px; }
 
 /* chips: leagues, sports */
-#league .shiny-options-group, #h_sport .shiny-options-group { display: flex; flex-wrap: wrap; gap: 8px; }
-#league label.radio-inline, #h_sport label.radio-inline { padding: 0; margin: 0; cursor: pointer; }
-#league input[type=radio], #h_sport input[type=radio] { position: absolute; opacity: 0; pointer-events: none; }
-#league label.radio-inline span, #h_sport label.radio-inline span, .chips button {
+#league .shiny-options-group, #kind .shiny-options-group, #h_sport .shiny-options-group { display: flex; flex-wrap: wrap; gap: 8px; }
+#league label.radio-inline, #kind label.radio-inline, #h_sport label.radio-inline { padding: 0; margin: 0; cursor: pointer; }
+#league input[type=radio], #kind input[type=radio], #h_sport input[type=radio] { position: absolute; opacity: 0; pointer-events: none; }
+#league label.radio-inline span, #kind label.radio-inline span, #h_sport label.radio-inline span, .chips button {
   display: inline-flex; align-items: center; height: 34px; padding: 0 15px; border-radius: 999px; cursor: pointer;
   border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); font-weight: 600; font-size: .87rem;
   box-shadow: var(--shadow-1);
   transition: background-color .2s var(--ease), color .2s var(--ease), border-color .2s, transform .15s var(--ease), box-shadow .2s; }
-#league label.radio-inline span:hover, #h_sport label.radio-inline span:hover, .chips button:hover {
+#league label.radio-inline span:hover, #kind label.radio-inline span:hover, #h_sport label.radio-inline span:hover,
+.chips button:hover {
   border-color: var(--line-2); color: var(--ink); transform: translateY(-1px); }
-#league input[type=radio]:checked + span, #h_sport input[type=radio]:checked + span, .chips button.on {
+#league input[type=radio]:checked + span, #kind input[type=radio]:checked + span, #h_sport input[type=radio]:checked + span,
+.chips button.on {
   background: var(--on); border-color: var(--on); color: #fff; box-shadow: 0 6px 16px -8px var(--on); }
-#league input[type=radio]:focus-visible + span, #h_sport input[type=radio]:focus-visible + span {
-  outline: 2px solid var(--brand); outline-offset: 2px; }
-#league { margin-bottom: 4px; }
+#league input[type=radio]:focus-visible + span, #kind input[type=radio]:focus-visible + span,
+#h_sport input[type=radio]:focus-visible + span { outline: 2px solid var(--brand); outline-offset: 2px; }
+#league, #kind { margin-bottom: 4px; }
+.chips button .n { margin-left: 6px; opacity: .72; font-variant-numeric: tabular-nums; }
+.kchips { margin-top: 2px; }
 .hfilt { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 6px 0; }
 .hfilt .form-group, .hfilt .shiny-input-container { margin: 0; width: auto; }
 .hfilt > div, #h_filters > div { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
@@ -320,6 +324,7 @@ html.theme-anim *, html.theme-anim *::before, html.theme-anim *::after {
 .kchip.rec { background: var(--good-soft); color: var(--good-ink); border-color: var(--good-line); }
 .kchip.lean { background: var(--lean-soft); color: var(--lean-ink); border-color: var(--lean-line); }
 .kchip.neg { background: var(--surface-3); color: var(--ink-2); border-color: var(--line); }
+.kchip.away { background: var(--bad-soft); color: var(--bad-ink); border-color: var(--bad-line); }
 .pmark { margin-left: 2px; }
 
 /* ================================================================== game page */
@@ -375,6 +380,8 @@ html.theme-anim *, html.theme-anim *::before, html.theme-anim *::after {
 .reco.lean-box.lean::before { background: var(--lean); }
 .reco.lean-box.neg { background: var(--surface-2); border-color: var(--line); }
 .reco.lean-box.neg::before { background: var(--line-2); }
+.reco.lean-box.away { background: var(--bad-soft); border-color: var(--bad-line); }
+.reco.lean-box.away::before { background: var(--bad); }
 .sect { margin-top: 22px; overflow-x: auto; }
 .sect h6, .hcard h6 { font-weight: 700; text-transform: uppercase; letter-spacing: .08em; font-size: .7rem; color: var(--muted);
   margin-bottom: 10px; }

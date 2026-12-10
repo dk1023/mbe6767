@@ -20,7 +20,9 @@ database, and grades them against final scores and the sharp closing line.
    - logs those bets in the pick tracker
 3. Tabs:
    - **Games**: a scoreboard with team logos, records, kickoff times or live scores, filterable by
-     league. Tap a game to open its page: the model's projection next to the books (e.g. "Model: PHI by
+     league and by label (All bets / Recommended / Lean / Least-bad / Stay away, each button with its
+     count). Best bets come first: Recommended, then Lean, Least-bad and Stay away, then games with no
+     prices yet, then the ones under way or finished, by kickoff within each. Tap a game to open its page: the model's projection next to the books (e.g. "Model: PHI by
      1.0 · Books: PIT by 3.5"), win-probability bars, and every book's spread, total and moneyline with the
      model's cover chance and EV. NFL pages add the most likely final margins and QBs/injuries; soccer
      pages add expected goals, likely scores, BTTS and lineups/absences.
@@ -178,6 +180,8 @@ The **Results** tab (in the app and on the phone page) shows one bet per finishe
   minimum); otherwise the **least-bad** bet, which is the outcome the model *itself* thinks is most
   likely to happen (its own numbers, e.g. a favourite to win, or the underdog plus points when the
   model expects a close game)
+- **STAY AWAY** on a lean or least-bad game where the model and the market were far apart before
+  kickoff (below): the bet it would have been, and how it did, so the rule can be checked
 - a **prediction** column: the model's call with ✓ / ✗, and a "predictions right" record
 - **If you bet the prediction**: the bet the prediction points to in each market (the side it rates
   better than even: NFL winner on the moneyline, spread side, total side; soccer result and over/under
@@ -189,7 +193,7 @@ The **Results** tab (in the app and on the phone page) shows one bet per finishe
   prices from before kickoff are used.
 - the record at the top (all sports, then NFL and soccer), and what you'd be up or down with exactly
   1 unit on every bet
-- a section per sport with its own record, split by recommended / lean / least-bad, and every game
+- a section per sport with its own record, split by recommended / lean / least-bad / stay away, and every game
   in green (hit) or red (miss) with the 1-unit profit, a running total, and what the model and the
   books expected
 
@@ -326,7 +330,8 @@ the game, pushes included.
 **The model's best bet on every other game** is still tracked, separately, at a notional 0.5 unit: *leans*
 (positive edge, below your minimum) and *least-bad* bets (every price is negative EV; the side the model
 dislikes least). They aren't expected to profit, so they're not in the Pick tracker: the Results page shows
-them for every finished game, with the price log under it.
+them for every finished game, with the price log under it. Stay-away games are tracked the same way, so their
+record shows whether skipping them was right.
 
 Log a bet you actually placed:
 ```powershell
@@ -361,6 +366,20 @@ Polymarket US. A bet is RECOMMENDED only when one of those prices passes all of 
 Stakes use the smaller of the blended and sharp-only chances. Games that don't pass still show a LEAN
 (with the reason it wasn't recommended) or a LEAST-BAD bet; those aren't expected to profit. Expect few
 or no picks on many days; that's by design.
+
+**STAY AWAY** (`picks.trap`) replaces LEAN or LEAST-BAD on a game where the model and the market are far
+apart: 7+ points on any of home win / draw / away win in soccer, 2.5+ points on the margin in the NFL. One of
+them is missing something (often an injury or a lineup change), and there's no telling which, so the game
+says not to bet and gives the reason. A recommended bet is never turned into a stay away: it already passed
+the price checks above. On the lean and least-bad bets to Dec 9 2026 (one per game, and only games whose
+prediction was saved before kickoff), the games this marks won 44% of the time where the model said 62% (32
+bets, -36% at 1 unit each, a loss in each of the four weeks); the other games won 67% where it said 60% (76
+bets, +11%). Against the exchanges' closing prices both groups did about the same (-2% and -3%), so the prices
+weren't worse on these games: the model's chance was the part that was wrong, and some of the money lost was
+bad luck. The cut-offs were picked on those same bets (10 / 3 points and 5 / 2 split them the same way), so
+the record from here on (its own row on the Results page) is the real test. Other signs were tried and showed
+nothing: a bet close to a coin flip, the market moving against the bet before kickoff, a heavy favourite at a
+short price.
 
 ### Kalshi and Polymarket US as places to bet
 
