@@ -183,8 +183,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     if log_picks:
         try:
             n_lean = picks.log_leans(details, cfg)
-            notes.append(f"Tracking the model's best bet on {n_lean} other game(s) for the Results page (not bets; "
-                         "kept apart from the Pick tracker)")
+            notes.append(f"Tracking the model's best bet on {n_lean} other game(s) as leans (0.5u, kept separate)")
         except Exception as e:
             notes.append(f"Lean tracking failed: {e}")
     res = RunResult(pd.Timestamp.now(), nrows, sw, srows, recommended, {_key(p) for p in new}, settled,

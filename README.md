@@ -234,7 +234,7 @@ often as you like during and after games.
 
 **Stakes:** 1 unit = $10 by default (change it in Settings). Each bet is sized by quarter-Kelly and
 rounded to the nearest half unit, from 0.5u to 3u. Player props use half that Kelly fraction, from 0.5u to
-1u (below). Only recommended bets have a stake: leans and least-bad bets show none.
+1u (below). Leans get the minimum 0.5u; least-bad bets show no stake.
 
 `run.bat` and `picks.bat` still work if you prefer the text version. Settings live in
 **`config.json`**: unit, bankroll, minimum edge, leagues, and the two optional API keys below.
@@ -334,11 +334,8 @@ the game, pushes included.
 
 **The model's best bet on every other game** is still tracked, separately, at a notional 0.5 unit: *leans*
 (positive edge, below your minimum) and *least-bad* bets (every price is negative EV; the side the model
-dislikes least). They aren't expected to profit, so they're not in the Pick tracker and have no stake in
-the app: the Results page shows them for every finished game, with the price log under it. Leans had a
-0.5u stake until Dec 10 2026; it was dropped because their edges didn't hold up: to Dec 9 they went
-9-17 and beat the exchanges' closing price only 2 times in 19 (average -1.9%), against 38 times in 55
-(+4.8%) for the recommended bets. Stay-away games are logged the same way but count
+dislikes least). They aren't expected to profit, so they're not in the Pick tracker: the Results page shows
+them for every finished game, with the price log under it. Stay-away games are logged the same way but count
 as not bet there: their own row and the "Saved by staying away" box show whether skipping them was right.
 
 Log a bet you actually placed:
@@ -372,8 +369,7 @@ Polymarket US. A bet is RECOMMENDED only when one of those prices passes all of 
    average odds (as of its last update) still feed the prediction, but a bet is never checked against them.
 
 Stakes use the smaller of the blended and sharp-only chances. Games that don't pass still show a LEAN
-(with the reason it wasn't recommended) or a LEAST-BAD bet; those aren't expected to profit and have no
-stake. Expect few
+(with the reason it wasn't recommended) or a LEAST-BAD bet; those aren't expected to profit. Expect few
 or no picks on many days; that's by design.
 
 **STAY AWAY** (`picks.trap`) replaces LEAN or LEAST-BAD on a game where the model and the market are far
@@ -606,7 +602,7 @@ sportsbook style: both prices, the simulation's pick (the side it favours, its c
 the over hit in the sims), and Kalshi's chance and value for that side. BET marks a line that passes the Kalshi
 price check (the only props tracked); CHECK, when no DraftKings price was seen, is the price to look for. Bets to
 take adds **Sim picks**: the simulation's side where Kalshi agrees and DraftKings' price has value by Kalshi's
-chance. They clear no minimum edge, so they're like leans: not bets, and not tracked. Tested on 43,908 Kalshi props settled this season (simulated only from games
+chance. They clear no minimum edge, so they're like leans: small stakes at most, not tracked. Tested on 43,908 Kalshi props settled this season (simulated only from games
 before each one): on its own it's well behind Kalshi (log-loss 0.503 vs 0.462), and blended in it added
 nothing (weeks 9-13: 0.45763 vs 0.45760). But when it gave a side 5 to 15 points less than Kalshi did, that
 side came in about 2 points below Kalshi's price, in both halves of the season (-2.2 and -2.6). So the

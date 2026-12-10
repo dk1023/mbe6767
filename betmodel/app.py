@@ -472,21 +472,6 @@ AWAY_NOTE = ("When they disagree this much, one of them is missing something (of
              "and there's no telling which. Past lean and least-bad bets on games like this won 44% of the time where "
              "the model said 62% (32 bets to Dec 9 2026, -36% at 1 unit each); on the other games they won 67% where "
              "it said 60%. On these games the model's chance can't be trusted.")
-# a lean's small edge hasn't held up: the exchanges' closing price nearly always moved against it (picks table,
-# source 'lean', to Dec 9 2026: 9-17, beat the close 2 times in 19, average -1.9%), so leans get no stake
-LEAN_NOTE = ("Not a bet: leans haven't held up. Past leans went 9-17 and beat the exchanges' closing price only 2 "
-             "times in 19 (to Dec 9 2026), so the market was usually the one that was right.")
-LEAN_TAGS = (("model's opinion", "model's view only"), ("longshot", "longshot"), ("too thin", "too thin"),
-             ("older than", "stale price"), ("disagree", "exchanges disagree"))
-
-
-def lean_tag(bb) -> str:
-    """A lean's reason in a few words for its game card: 'too small to bet' when the edge is under the minimum,
-    else the check it failed ('model's view only · not a bet')."""
-    blk = (bb or {}).get("block") or ""
-    if not blk or blk.startswith("below"):
-        return "too small to bet"
-    return next((f"{t} · not a bet" for k, t in LEAN_TAGS if k in blk), "not a bet")
 
 
 def away_text(d) -> str:
@@ -678,10 +663,10 @@ def _why_text(d, b, kind) -> str:
 
 def best_bet(d, cfg=None):
     """The model's single bet on a game, whether or not it clears the minimum edge.
-    kind: rec (clears the minimum, tracked), lean (best value, positive edge below the minimum: shown, not
-    staked - see LEAN_NOTE), neg = least-bad (no price has value: the outcome the model thinks is MOST LIKELY),
+    kind: rec (clears the minimum, tracked), lean (best value, positive edge below the minimum: the minimum 0.5u,
+    the tier you bet after rec), neg = least-bad (no price has value: the outcome the model thinks is MOST LIKELY),
     away = stay away (a lean or least-bad game the model and the market disagree on: 'base' says which, 'bet' is
-    the one not to play). Only a rec has a stake."""
+    the one not to play)."""
     from . import picks as PK
     if d.get("started"):  # already under way when the model ran: a 'bet' now would be picked with hindsight
         return None
@@ -692,7 +677,7 @@ def best_bet(d, cfg=None):
     cfg = cfg or slate.user_config()
     base = {"auto": "rec", "lean": "lean", "leastbad": "neg"}[src]
     kind = PK.bet_kind(d, src)
-    units = slate.units_for(b["model_prob"], b["odds"], cfg) if kind == "rec" else 0.0
+    units = slate.units_for(b["model_prob"], b["odds"], cfg) if kind == "rec" else 0.5 if kind == "lean" else 0.0
     return {"kind": kind, "base": base, "label": KIND_LABEL[kind],
             "bet": engine.describe_bet({**b, "home": d["home"], "away": d["away"]}),
             "price": amer(b["odds"]), "book": BOOKS.get(b["book"], b["book"]), "venue_price": venue_price(b),
@@ -738,8 +723,7 @@ def best_line(d):
         return ui.div(ui.span(bb["label"], class_="kchip away"), ui.span(bb["away_short"].capitalize(), class_="bb"),
                       ui.span(f"skip {bb['bet']} {bb['price']}", class_="bm"), result_chip(d), class_="bline")
     # least-bad: likely, but the price charges for it (its value is shown, so 'likely' isn't mistaken for 'good')
-    extra = (f"{bb['prob']:.0%} likely · value {O.spct(bb['edge'])}" if bb["kind"] == "neg" else
-             f"edge {O.spct(bb['edge'])} · {lean_tag(bb)}" if bb["kind"] == "lean" else f"edge {O.spct(bb['edge'])}")
+    extra = f"{bb['prob']:.0%} likely · value {O.spct(bb['edge'])}" if bb["kind"] == "neg" else f"edge {O.spct(bb['edge'])}"
     return ui.div(ui.span(bb["label"], class_=f"kchip {bb['kind']}"),
                   ui.span(f"{bb['bet']} {bb['price']}", class_="bb"),
                   ui.span(f"{bb['book']} · {extra}", class_="bm"), result_chip(d), class_="bline")
@@ -845,7 +829,7 @@ def all_bets_table(games, onclick_for, unit, ran_at=None):
                      ui.tags.td(f"{bb['prob']:.1%}", ui.tags.small(f"fair {bb['fair']}")),
                      ui.tags.td(ev_span(bb["edge"])), ui.tags.td("-")]
         else:
-            stake = f"{bb['units']:g}u (${bb['units'] * unit:,.0f})" if bb["units"] else "-"
+            stake = f"{bb['units']:g}u (${bb['units'] * unit:,.2f})" if bb["units"] else "-"  # 0.5u of $5 is $2.50
             cells = [ui.tags.td(ui.span(bb["label"], class_=f"kchip {bb['kind']}")),
                      ui.tags.td(ui.tags.b(f"{bb['bet']} {bb['price']}"),
                                 ui.tags.small(bb["book"] + (bb.get("venue_price") or "")),
@@ -870,14 +854,14 @@ def all_bets_table(games, onclick_for, unit, ran_at=None):
                "its own. The sharp price is Kalshi's and Polymarket's mid prices averaged; a Kalshi or Polymarket "
                "price (fee included) is checked against the other venues instead, never its own. The model can veto a "
                "bet but not create one; no longshots past +300 in the NFL; stale sharp prices "
-               "skipped. Logged and tracked. LEAN = the best-value side that didn't pass those checks: not a bet "
-               "(past leans beat the exchanges' closing price only 2 times in 19). LEAST-BAD = no price has value, so this is "
+               "skipped. Logged and tracked. LEAN = the best-value side that didn't pass those checks: small stake at "
+               "most. LEAST-BAD = no price has value, so this is "
                "the outcome the model thinks is most likely to happen (often a favourite at a short price). Edges this "
                "small are mostly noise. STAY AWAY = a game that would be a lean or least-bad, but the model and the "
                "market are 7+ points apart on it (soccer) or 2.5+ points apart on the margin (NFL): one of them is "
-               "missing something, so don't risk a unit on it. Best bets are listed first. Only RECOMMENDED bets have "
-               "a stake. Leans and least-bad bets are still tracked on the Results page, kept apart from the "
-               "RECOMMENDED record in the Pick tracker; stay-away games are shown there as not bet.",
+               "missing something, so don't risk a unit on it. Best bets are listed first. Leans and least-bad bets "
+               "are tracked at 0.5u on the Results page, kept apart from the RECOMMENDED record in the Pick tracker; "
+               "stay-away games are shown there as not bet.",
                class_="note"), class_="sect panel")
 
 
@@ -899,11 +883,11 @@ def reco_box(d, unit):
                                  f"{O.spct(bb['edge'])}): not worth risking a unit here.", class_="note"),
                           class_="reco lean-box away")
         why = ((block_note(bb) or f"Below your {bb['min_edge']:.0%} minimum edge, so it isn't logged as a pick.")
-               + " " + LEAN_NOTE if bb["kind"] == "lean" else
+               + f" If you play it, keep it to the minimum 0.5u (${0.5 * unit:,.2f})." if bb["kind"] == "lean" else
                "No price on this game has value, so this is the outcome the model thinks is most likely to happen. "
                "Likely isn't the same as profitable: the books charge for it.")
-        title = " Best-value side · not a bet" if bb["kind"] == "lean" else " Model's best bet on this game"
-        return ui.div(ui.div(ui.span(bb["label"], class_=f"kchip {bb['kind']}"), title, class_="barlabel"),
+        return ui.div(ui.div(ui.span(bb["label"], class_=f"kchip {bb['kind']}"), " Model's best bet on this game",
+                             class_="barlabel"),
                       ui.div(f"{bb['bet']}  {bb['price']}", class_="b"),
                       ui.div(f"at {bb['book']}{bb.get('venue_price') or ''}  -  model gives it {bb['prob']:.1%} "
                              f"(fair price {bb['fair']})  -  edge {O.spct(bb['edge'])}"),
@@ -1285,7 +1269,7 @@ def sim_picks_block(games):
         ui.tags.tbody(*body), class_="bk"),
         ui.div("The simulation's side, where the exchanges (Kalshi, Polymarket) favour the same side and DraftKings' "
                "price is worth more than their chance says (value). These clear no minimum edge, so they're like leans: "
-               "not bets, and "
+               "small stakes at most, "
                "not tracked. A prop becomes a recommended bet (cards above) only when its value reaches your minimum "
                "edge with every rule passing.", class_="note"), class_="sect panel")
 
