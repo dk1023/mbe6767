@@ -1176,7 +1176,10 @@ def props_board(d):
             xs = list(xs)
             body.append(ui.tags.tr(ui.tags.td(ui.tags.b(player), ui.tags.small(f"{team} · {xs[0].get('pos') or ''}"),
                                               colspan="3"), class_="pgroup"))
-            body += [_board_row(x, bets, checks) for x in xs]
+            seen = set()
+            for x in xs:  # his last 5 games and the matchup go under the first line of each stat
+                body.append(_board_row(x, bets, checks, first=x["stat"] not in seen))
+                seen.add(x["stat"])
         if not body:
             return ui.div("No DraftKings player lines for this team on this run.", class_="note")
         return ui.tags.table(  # short headers: they don't wrap, and the table must fit a phone
@@ -1199,7 +1202,11 @@ def props_board(d):
 
 def _board_note(n: str):
     return ui.div(f"Sim pick: the side the model's {n} simulated games favour, with its chance and fair price (each "
-                  "player's earlier games, scaled to this game's expected score). The pick follows the median, his "
+                  "player's earlier games, scaled to this game's expected score and the opposing defense). Under each "
+                  "stat: his last 5 games, newest first, and what the opposing defense has allowed his position this "
+                  "season against what those offenses usually get (+12%: 12% more), with its rank. Both are context: "
+                  "on 11,101 settled props neither added anything to the exchanges' price, which already reflects "
+                  "them. The pick follows the median, his "
                   "middle simulated game, not the average: yards are lopsided (a few big games pull the average up), "
                   "so a player can average more than the line and still finish under it in most games. Kalshi / Poly: "
                   "each exchange's chance for that same side; value is DraftKings' price at their combined chance (over "
@@ -1210,9 +1217,11 @@ def _board_note(n: str):
                   "that side 5 to 15 points less than the exchanges.", class_="note")
 
 
-def _board_row(x, bets, checks):
-    """One line of the props board: the prop, DraftKings' prices, the sim's pick, Kalshi's chance and value."""
+def _board_row(x, bets, checks, first: bool = False):
+    """One line of the props board: the prop, DraftKings' prices, the sim's pick, Kalshi's chance and value. first:
+    the stat's first line, which also shows his last 5 games and the matchup."""
     s = sim_pick(x)
+    ctx = PR.context_text(x.get("ctx"), x["stat"], short=True) if first else ""
     key = (x["player"], x["stat"], s["side"], round(float(x["line"]), 1))
     if x["stat"] == "td":
         dk_txt = [f"Yes {amer(x['over_odds'])}"] if x.get("over_odds") else ["no price"]
@@ -1226,7 +1235,8 @@ def _board_row(x, bets, checks):
     ex = " · ".join(t for t in ((f"Kalshi {s['kal']:.0%}" if s["kal"] is not None else ""),
                                  (f"Poly {s['poly']:.0%}" if s.get("poly") is not None else "")) if t)
     return ui.tags.tr(
-        ui.tags.td(_stat_label(x) + ("" if x["stat"] == "td" else f" {x['line']:g}"), ui.tags.small(_mid_avg(x))),
+        ui.tags.td(_stat_label(x) + ("" if x["stat"] == "td" else f" {x['line']:g}"), ui.tags.small(_mid_avg(x)),
+                   ui.tags.small(ctx, class_="pctx") if ctx else None),
         ui.tags.td(*dk_txt, style="white-space:nowrap"),
         ui.tags.td(ui.span(s["side"], class_="kchip lean"), ui.tags.b(f" {s['chance']:.0%} "), tag,
                    ui.tags.small(f"fair {amer(1 / max(s['chance'], 1e-9))} · {sims}"),

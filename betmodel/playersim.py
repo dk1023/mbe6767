@@ -1,7 +1,8 @@
 """Player props in the simulation: each player's numbers played out inside the simulated games.
 
 Each player's recent games (this season and last; recent games count more, and a player with few games is pulled
-toward the usual numbers for his position) give his typical game, scaled to this game's expected score. Then the
+toward the usual numbers for his position) give his typical game, scaled to this game's expected score and to the
+opposing defense (what it has allowed to his position this season; MATCHUP_W). Then the
 game is simulated: in every simulated game his team's score moves his volume (more points, more passing yards,
 catches and touchdowns; fewer points, less), and his own game-to-game spread does the rest. Counting the
 simulated games gives his chance of reaching any number, shown beside Kalshi's price.
@@ -34,6 +35,16 @@ LAST_SEASON = 0.5    # extra weight on last season's games
 PRIOR_GAMES = 2.0    # a player's average is pulled toward his position's by this many games' worth
 TEAM_SD = 9.5        # spread of a team's score around its expected points in the simulated games
 N_SIMS = 20_000
+# The opposing defense (see defense_factors): what it has allowed to his position group in the stat this season,
+# over what those same offenses got in their other games. Tested on 11,101 settled props OddSea priced (weeks 13-16
+# of 2026): weight 0.5 was best on weeks 13-14 and on weeks 15-16 it cut the simulation's log-loss from 0.638 to
+# 0.632. It added nothing to the exchanges' closing price (0.582 either way: they already price the matchup), so it
+# makes the simulation's own numbers better, not a reason to bet.
+MATCHUP_W = 0.5      # the share of the defense's factor that goes into his average (factor ** MATCHUP_W)
+MATCHUP_K = 6.0      # a defense's factor is pulled toward 1 (average) by this many games' worth
+MATCHUP_HL = 8.0     # half-life, in the defense's games, of its earlier games
+PG = {"QB": "QB", "RB": "RB", "FB": "RB", "HB": "RB", "WR": "WR", "TE": "TE"}
+PG_NAME = {"QB": "quarterbacks", "RB": "running backs", "WR": "wide receivers", "TE": "tight ends"}
 
 
 def load(seasons=(2025, 2026), max_age_h: float = 12) -> pd.DataFrame:
@@ -108,6 +119,47 @@ def team_points(mu: float, tau: float, home: bool) -> float:
     return max((tau + (mu if home else -mu)) / 2, 3.0)
 
 
+def position_games(d: pd.DataFrame, season: int) -> tuple[pd.DataFrame | None, list]:
+    """Each offense's position group (QB, RB, WR, TE) totals in each game of the season: (table, stat columns)."""
+    cols = sorted({_col(s) for s in list(COLS) + ["rr_yds", "td"]})
+    if d.empty or "opponent_team" not in d:
+        return None, cols
+    cur = d[(d["season"] == season) & d["position"].map(PG).notna() & d["opponent_team"].notna()]
+    cur = cur.assign(pg=cur["position"].map(PG))
+    tg = cur.groupby(["order", "team", "opponent_team", "pg"])[cols].sum().reset_index()
+    gm = cur[["order", "team", "opponent_team"]].drop_duplicates()
+    full = gm.merge(pd.DataFrame({"pg": list(PG_NAME)}), how="cross")  # 0 when nobody at a position had the stat
+    return full.merge(tg, on=["order", "team", "opponent_team", "pg"], how="left").fillna(0.0), cols
+
+
+def defense_factors(tg: pd.DataFrame | None, cols: list, before_order: int | None = None) -> dict:
+    """{stat column: DataFrame indexed by (defense, position group) with f, n, rank}. f: what the defense allowed
+    to that position group, over what those same offenses got in their other games (1.12: 12% more than usual),
+    recent games counting more, pulled toward 1 by MATCHUP_K games. n: its games. rank: 1 = allows the most."""
+    if tg is None:
+        return {}
+    g = (tg if before_order is None else tg[tg["order"] < before_order]).copy()
+    if g.empty:
+        return {}
+    by_off = g.groupby(["team", "pg"])
+    n = by_off["order"].transform("size")
+    g["w"] = 0.5 ** ((g.groupby(["opponent_team", "pg"])["order"].rank(ascending=False, method="first") - 1)
+                     / MATCHUP_HL)
+    out = {}
+    for c in cols:
+        e = (by_off[c].transform("sum") - g[c]) / (n - 1).where(n > 1)  # the offense's average in its other games
+        x = g.assign(e=e)[e.notna()]
+        key = [x["opponent_team"], x["pg"]]
+        a_ = (x["w"] * x[c]).groupby(key).sum()
+        e_ = (x["w"] * x["e"]).groupby(key).sum()
+        eb = e_ / x["w"].groupby(key).sum()
+        f = ((a_ + MATCHUP_K * eb) / (e_ + MATCHUP_K * eb)).replace([np.inf, -np.inf], np.nan).fillna(1.0)
+        t = pd.DataFrame({"f": f, "n": x.groupby(key).size()})
+        t["rank"] = t.groupby(level=1)["f"].rank(ascending=False, method="min")
+        out[c] = t
+    return out
+
+
 class Projector:
     """Projections for upcoming games from the stats loaded once per run."""
 
@@ -132,6 +184,36 @@ class Projector:
                 c = _col(stat)
                 pm = self.d[role.get(stat, self.d[c] > 0)].groupby("position")[c].mean()
                 self.pos[stat] = pm.to_dict()
+        self._tg, self._cols = position_games(self.d, self.season)
+        self._fx = {}
+
+    def matchup(self, opp: str | None, pos: str | None, stat: str, before_order: int | None = None):
+        """(factor, rank among the defenses, defenses ranked, its games) for this defense against his position group
+        in this stat, or None (no position group, or no games yet)."""
+        pg = PG.get(str(pos or ""))
+        if not opp or pg is None:
+            return None
+        key = before_order or 0
+        if key not in self._fx:
+            self._fx[key] = defense_factors(self._tg, self._cols, before_order)
+        t = self._fx[key].get(_col(stat))
+        if t is None or (opp, pg) not in t.index:
+            return None
+        r = t.loc[(opp, pg)]
+        return float(r["f"]), int(r["rank"]), int((t.index.get_level_values(1) == pg).sum()), int(r["n"])
+
+    def context(self, pn: str, team: str, stat: str, opp: str | None) -> dict:
+        """What a prop card shows beside the numbers: his last 5 games in the stat (newest first) and the matchup
+        ({'log': [...], 'opp', 'pg', 'f', 'rank', 'of', 'n'}); empty when there's nothing."""
+        h = self.player(pn, team)
+        if h is None or h.empty:
+            return {}
+        out = {"log": [int(round(v)) for v in h[_col(stat)].to_numpy(float)[-5:][::-1]]}
+        pos = str(h["position"].iloc[-1])
+        m = self.matchup(opp, pos, stat)
+        if m is not None:
+            out.update({"opp": opp, "pg": PG[pos], "f": round(m[0], 3), "rank": m[1], "of": m[2], "n": m[3]})
+        return out
 
     def player(self, pn: str, team: str, before_order: int | None = None) -> pd.DataFrame | None:
         g = self._by.get((pn, team))
@@ -142,9 +224,9 @@ class Projector:
         return g[g["order"] < before_order] if before_order is not None else g
 
     def chances(self, pn: str, team: str, stat: str, ks, team_pts: float, before_order: int | None = None,
-                seed: int = 0, n: int = N_SIMS):
+                seed: int = 0, n: int = N_SIMS, opp: str | None = None):
         """({k: chance}, his average at this game's score, games seen, his median in the simulated games) or None
-        when he has too few games."""
+        when he has too few games. opp: the opposing team, whose defense moves his average (MATCHUP_W)."""
         h = self.player(pn, team, before_order)
         if h is None or len(h) < 2:
             return None
@@ -156,5 +238,8 @@ class Projector:
         mean, cv, games = t
         if mean <= 0:
             return None
+        m = self.matchup(opp, pos, stat, before_order)
+        if m is not None:
+            mean *= m[0] ** MATCHUP_W
         ch, med = simulate(mean, cv, stat, team_pts, ks, seed=seed, n=n)
         return ch, mean * (team_pts / 22.5) ** ELASTIC.get(stat, 0.5), games, med

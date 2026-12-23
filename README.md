@@ -595,7 +595,10 @@ aren't tracked, because no price was seen.
 
 **The player simulation.** Each player's earlier games (this season and last, recent ones counting more,
 pulled toward his position's usual numbers when he has few) give his typical game, scaled to this game's
-expected score. That is played out in 20,000 simulated games: his team's score in each one moves his volume,
+expected score and to the opposing defense: what it has allowed his position in that stat this season, against
+what those same offenses got in their other games (recent games count more, it's pulled toward average by 6
+games' worth, and half of it goes in; see "Matchup and last 5 games" below). That is played out in 20,000
+simulated games: his team's score in each one moves his volume,
 and his own game-to-game spread does the rest. The game page and bet cards show its chance and his typical
 game beside Kalshi's price. Each NFL game page's **Player props** board lists every player's DraftKings lines,
 sportsbook style: both prices, the simulation's pick (the side it favours, its chance, fair price and how often
@@ -609,9 +612,30 @@ side came in about 2 points below Kalshi's price, in both halves of the season (
 simulation can veto a prop in that band; it never creates one. Bigger disagreements showed nothing (it
 doesn't know about injuries or role changes), so they don't veto.
 
+**Matchup and last 5 games (Dec 23 2026).** Prompted by a post listing what an AI betting assistant misses
+(matchups, game logs, line movement), each idea was tested on OddSea's own data first. On the 11,101 props it
+priced in weeks 13-16 with a settled result (each simulated only from games before it):
+- **The opposing defense** (above) made the simulation more accurate on its own: weight 0.5 was best on weeks
+  13-14, and on weeks 15-16 it cut the log-loss from 0.638 to 0.632. So it's in the simulation.
+- **Nothing added to the price.** Neither the simulation with it nor without it improved on the exchanges'
+  closing price (0.582 either way; the best blend weight was 0): the exchanges already price the matchup.
+- **A last-10 hit rate** ("over this line in 7 of his last 10") was far worse than the price on its own (0.650
+  vs 0.577) and added nothing to it either.
+- So both are shown as **context**, not used to pick bets. The props board shows under each stat "Last 5: 63, 48,
+  38, 58, 22 · PHI vs WRs: +12% (5th-most)": his last 5 games, newest first, and what that defense has allowed his
+  position against what those offenses usually get, with its rank. Prop bet cards spell the same out in "Why".
+- **The veto band is unchanged.** Its 2-point evidence comes from the simulation before the matchup was added. In
+  these four weeks neither version's band showed a clear difference (about 210 would-be bets each).
+- **Line movement** ("see which book moves first"): OddSea already bets DraftKings' and Polymarket's prices against
+  the exchanges'. Whether DraftKings had lagged a move on the exchanges didn't change how much of an edge lasted
+  to the close. On props, CLV was +6.1% when the exchanges had just moved toward the bet and DraftKings hadn't, and
+  +11.9% when the gap was already there. So no rule was added for it.
+- Coverage schemes, run concepts and sharp/public money splits need paid data and aren't used.
+
 Also tested on those props and not used (Nov 30 2026): **usage inputs** for the simulation (targets, carries and
 attempts with recent games counting more, catch rate and yards per target or carry pulled toward the position's,
-game script, the opponent's defence against the position) made it worse (log-loss 0.512 vs 0.503) and its veto
+game script, the opponent's defence against the position, all together; the defense alone, measured as above,
+helped on Dec 23) made it worse (log-loss 0.512 vs 0.503) and its veto
 signal vanished in weeks 9-13; and **other Kalshi patterns** besides the over bias (by stat, price range, star
 vs role players, night and primetime games, home teams, favourites and underdogs, game totals): every one leaned
 one way in the first half of the season and the other way in the second, so none is used.

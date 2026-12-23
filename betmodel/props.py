@@ -980,13 +980,15 @@ def sim_lines(rows: list[dict], games: dict, ladders: dict, pj, pm: dict | None 
         if d is None or d.get("mu_fair") is None or d.get("tau_fair") is None or team not in (h, a):
             continue
         pts = PS.team_points(float(d["mu_fair"]), float(d["tau_fair"]), team == h)
+        opp = a if team == h else h
         import zlib
-        got = pj.chances(pn, team, stat, sorted(ks), pts, seed=zlib.crc32(f"{h}|{a}|{pn}|{stat}".encode()))
+        got = pj.chances(pn, team, stat, sorted(ks), pts, seed=zlib.crc32(f"{h}|{a}|{pn}|{stat}".encode()), opp=opp)
         if got is None:
             continue
         ch, mean, games_seen, med = got
         hist = pj.player(pn, team)
         pos = str(hist["position"].iloc[-1]) if hist is not None and len(hist) else ""
+        ctx = pj.context(pn, team, stat, opp)
         lad = ladders.get((h, a, stat, pn))
         pml = (pm or {}).get((h, a, stat, pn))
         for k, o in ks.items():
@@ -997,7 +999,7 @@ def sim_lines(rows: list[dict], games: dict, ladders: dict, pj, pm: dict | None 
                 "player": o["player"], "team": team, "pos": pos, "stat": stat, "line": k - 0.5, "k": k,
                 "kind": o.get("kind"), "p_over": ch.get(k), "mean": mean, "median": med, "games": games_seen,
                 "kalshi": kal[0] if kal else None, "poly": pmk[0] if pmk else None,
-                "over_odds": pr.get("OVER"), "under_odds": pr.get("UNDER")})
+                "over_odds": pr.get("OVER"), "under_odds": pr.get("UNDER"), "ctx": ctx})
     n = 0
     for (h, a), xs in out.items():
         xs.sort(key=lambda x: (x["team"] != a, POS_ORDER.get(x["pos"], 4), x["player"],
@@ -1009,7 +1011,8 @@ def sim_lines(rows: list[dict], games: dict, ladders: dict, pj, pm: dict | None 
 
 def add_sim(ev: list[dict], games: dict, pj=None) -> str:
     """The simulation's chance for each offer in the price window (x['p_sim'], his typical game x['sim_mean']),
-    using the game's blended margin and total for his team's expected points. Returns a note ('' if fine)."""
+    using the game's blended margin and total for his team's expected points and the opposing defense, plus what the
+    card shows beside it (x['ctx']: his last 5 games, the matchup). Returns a note ('' if fine)."""
     from . import playersim as PS
     if pj is None:
         pj, note = projector()
@@ -1024,8 +1027,13 @@ def add_sim(ev: list[dict], games: dict, pj=None) -> str:
         if d is None or d.get("mu_fair") is None or d.get("tau_fair") is None or team not in (h, a):
             continue
         pts = PS.team_points(float(d["mu_fair"]), float(d["tau_fair"]), team == h)
+        opp = a if team == h else h
         import zlib
-        got = pj.chances(pn, team, stat, sorted({x["k"] for x in xs}), pts, seed=zlib.crc32(f"{h}|{a}|{pn}|{stat}".encode()))
+        got = pj.chances(pn, team, stat, sorted({x["k"] for x in xs}), pts,
+                         seed=zlib.crc32(f"{h}|{a}|{pn}|{stat}".encode()), opp=opp)
+        ctx = pj.context(pn, team, stat, opp)
+        for x in xs:
+            x["ctx"] = ctx
         if got is None:
             continue
         ch, mean, _, med = got
@@ -1059,6 +1067,57 @@ def selection(o: dict) -> str:
 def split_selection(s) -> tuple:
     parts = (str(s or "").split("|") + ["", "", "", ""])[:4]
     return parts[0], parts[1], parts[2] or "OVER", parts[3] or "ou"
+
+
+def _ord(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def _rank(rank: int, of: int, short: bool = False) -> str:
+    """'the 6th-most in the NFL', 'the least in the NFL' (short: '6th-most', 'least')."""
+    if rank <= (of + 1) / 2:
+        r = "most" if rank == 1 else f"{_ord(rank)}-most"
+    else:
+        r = "least" if of - rank + 1 == 1 else f"{_ord(of - rank + 1)}-least"
+    if short:
+        return r
+    return "the " + r + (" in the NFL" if of >= 32 else f" of {of} defenses so far")
+
+
+PG_SHORT = {"QB": "QBs", "RB": "RBs", "WR": "WRs", "TE": "TEs"}
+
+
+def context_text(ctx, stat: str, line=None, short: bool = False) -> str:
+    """A prop's context (playersim.Projector.context): his last 5 games in the stat and what the opposing defense
+    has allowed his position. Sentences for a bet card's 'Why'; short=True for the props board. Context only: on
+    11,101 settled props neither added anything to the exchanges' price (README)."""
+    from .playersim import PG_NAME
+    if not ctx:
+        return ""
+    lab = STATS.get(stat, (stat,))[0]
+    log, parts = ctx.get("log") or [], []
+    if log:
+        vals = ", ".join(str(v) for v in log)
+        if short:
+            parts.append(f"Last {len(log)}: {vals}" + (" TDs" if stat == "td" else ""))
+        elif stat == "td":
+            parts.append(f"He scored in {sum(v >= 1 for v in log)} of his last {len(log)} games ({vals} touchdowns, "
+                         "newest first).")
+        else:
+            k = None if line is None else int(round(float(line) + 0.5))
+            over = f"; over {float(line):g} in {sum(v >= k for v in log)}" if k is not None else ""
+            parts.append(f"His last {len(log)} games, newest first: {vals} {lab}{over}.")
+    f, pg = ctx.get("f"), ctx.get("pg")
+    if f is not None and pg in PG_NAME and ctx.get("rank") and ctx.get("of"):
+        pct = int(round((f - 1) * 100))
+        if short:
+            parts.append(f"{ctx['opp']} vs {PG_SHORT[pg]}: {pct:+d}% ({_rank(ctx['rank'], ctx['of'], True)})")
+        else:
+            how = (f"about what those offenses usually get in {lab}" if abs(pct) < 3 else
+                   f"{abs(pct)}% {'more' if pct > 0 else 'fewer'} {lab} than those offenses usually get")
+            parts.append(f"{ctx['opp']}'s defense has allowed {PG_NAME[pg]} {how}, "
+                         f"{_rank(ctx['rank'], ctx['of'])} this season.")
+    return (" · " if short else " ").join(parts)
 
 
 def why(p: dict) -> str:
@@ -1097,8 +1156,9 @@ def why(p: dict) -> str:
             src_txt = f"Polymarket prices this at {pp:.1%}{read}"
         venue = "Polymarket's" if pmv else "DraftKings'"
         fee = " (its fee included)" if pmv else ""
+        ctx = context_text(p.get("ctx"), p.get("stat"), p.get("line"))
         return (f"{src_txt}{bias}{worse}. {venue} {O.to_american(p['odds'])}{fee} needs {need:.1%}: edge "
-                f"{p['edge']:+.1%}.{med_txt}{sim}{seen}")
+                f"{p['edge']:+.1%}.{med_txt}{sim}{seen}" + (f" {ctx}" if ctx else ""))
     except Exception:
         return ""
 
@@ -1216,14 +1276,15 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
                           "edge_lo": x["edge_lo"], "kmedian": x["kmedian"], "team": x["team"],
                           "src": src if x["book"] == "draftkings" else "Polymarket", "p_poly": x.get("p_poly"),
                           "p_kal": x.get("p_kal"),
-                          "p_sim": x.get("p_sim"), "sim_mean": x.get("sim_mean"), "sim_median": x.get("sim_median")})
+                          "p_sim": x.get("p_sim"), "sim_mean": x.get("sim_mean"), "sim_median": x.get("sim_median"),
+                          "ctx": x.get("ctx")})
             x["rec"] = True
         # the game page: prices that could be bets (inside the price window), recommended first, then best edge
         page = [x for x in shown if r["min_odds"] - 1e-9 <= x["odds"] <= r["max_odds"] + 1e-9]
         page.sort(key=lambda x: (not x.get("rec"), -x["edge_mkt"]))
         d["props"] = [{**{k: x.get(k) for k in ("player", "team", "stat", "kind", "side", "k", "line", "odds", "p_raw",
                                                 "p_mkt", "p_lo", "edge_mkt", "edge_lo", "block", "rec", "kmedian",
-                                                "p_sim", "sim_mean", "book", "p_poly", "p_kal")},
+                                                "p_sim", "sim_mean", "book", "p_poly", "p_kal", "ctx")},
                        "kref": x["kref"]} for x in page[:40]]
         d["props_n"] = len(mine)
         for x in mine:

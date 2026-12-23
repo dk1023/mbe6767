@@ -406,6 +406,7 @@ table.bk td small { color: var(--muted); display: block; font-size: .76rem; marg
 table.props tr.pgroup td { background: var(--surface-2); padding-top: 11px; }
 table.props tr.pgroup td small { display: inline; margin-left: 8px; }
 table.props td .kchip { margin-right: 2px; }
+table.props td small.pctx { margin-top: 3px; line-height: 1.4; white-space: normal; }
 table.props td .ms { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; row-gap: 2px; }
 table.props td .ms + .ms { margin-top: 4px; }
 table.props td .ms .k { color: var(--muted); font-weight: 700; min-width: 3.2em; }
