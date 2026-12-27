@@ -550,7 +550,8 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
         if grp[i] != last:
             items.append(tags.div(A.GROUP_TITLE[grp[i]], " · ", tags.span(str(gn[grp[i]]), class_="n"), class_="daygroup"))
             last = grp[i]
-        items.append(A.game_card(i, d, i == first, onclick=f"show({i})"))
+        items.append(A.game_card(i, d, i == first, onclick=f"show({i})",  # its bet line opens the sheet on its page
+                                 sheet=A.sheet_id("g", engine.game_id(d))))
     items.append(tags.div("No games with this label for this league.", id="kempty", class_="empty", style="display:none"))
     details = []
     for i, d in enumerate(games):
@@ -573,13 +574,14 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
     idx = {engine.game_id(d): i for i, d in enumerate(games)}
     cards = []
     recs = engine.bettable(res)
-    for p in recs:  # a recommendation whose game has kicked off stays on its game card
+    for n, p in enumerate(recs):  # a recommendation whose game has kicked off stays on its game card
         units = p.get("units") or p["stake"] / unit
         match = f"{p['away']} @ {p['home']}" if p["sport"] == "nfl" else f"{p['home']} v {p['away']}"
         gi = idx.get(f"{p['sport']}|{p['home']}|{p['away']}")
         gd = games[gi] if gi is not None else None
         prop = p["market"] == "PROP"
         wtxt = A.PR.why(p) if prop else (A.why_text(gd, p, "rec") if gd else "")
+        sheet, tap, hint = A.card_tap(p, gd, n, unit, f"openGame({gi})" if gi is not None else None)
         cards.append(tags.div(
             tags.div(f"{A.COMP_NAMES.get(p['comp'], p['comp'])} - {pd.Timestamp(p['game_date']):%a %d %b}",
                      " ", tags.span("PLAYER PROP", class_="badge-old") if prop else None, class_="gtop"),
@@ -592,9 +594,9 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
             tags.div(f"{units:g}u  -  ${units * unit:,.2f}", class_="stake"),
             tags.div(tags.b("Why: "), wtxt, class_="why") if wtxt else None,
             tags.div(HTML(f"Edge <b>{O.spct(p['edge'])}</b> - fair price {A.amer(1 / p['model_prob'])}; only bet at "
-                          f"{A.amer(p['odds'])} or better" + ("<br><u>Open game page</u>" if gi is not None else "")),
-                     class_="note"),
-            class_=f"bm-card {p['sport']}", onclick=f"openGame({gi})" if gi is not None else None))
+                          f"{A.amer(p['odds'])} or better"),
+                     tags.br() if hint else None, tags.span(hint, class_="tapmore") if hint else None, class_="note"),
+            sheet, class_=f"bm-card {p['sport']}", **tap))
     earlier = A.earlier_block(res, unit, lambda i, d: f"openGame({i})")
     bets = tags.div(A.bets_head(recs, unit), tags.div(*cards, class_="bm-cards")) if cards else tags.div(tags.div(
         "No new bets cleared the minimum edge on this run." + (" Bets found earlier that are still open are just below."
@@ -690,6 +692,7 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
                 tags.div(tracker, id="tracker", class_="sec"),
                 class_="wrap"),
             *run_ui,
+            A.ph_script(games),  # each NFL player's season, for the prop sheets (theme.PAGE_JS)
             tags.script(HTML(JS)),
             tags.script(HTML("window.BM = " + json.dumps(live_data(res)).replace("</", "<\\/") + ";\n"
                              "window.OS = " + json.dumps(os_cfg).replace("</", "<\\/") + ";")),

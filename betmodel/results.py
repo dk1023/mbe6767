@@ -211,10 +211,11 @@ def _stay_away(r) -> bool:
     return bool(g) and g[0] >= PK.TRAP_GAP.get(r.sport, np.inf) - 1e-9
 
 
-def best_bets() -> pd.DataFrame:
+def best_bets(with_preds: bool = True) -> pd.DataFrame:
     """One bet per game: the recommended bet if there was one, otherwise the tracked lean / least-bad bet.
     Adds u1 = profit if exactly 1 unit had been staked (won: odds - 1, lost: -1, push: 0), and stay_away (the
-    game was a STAY AWAY: see picks.trap)."""
+    game was a STAY AWAY: see picks.trap). with_preds=False skips re-simulating each game's prediction (the
+    records alone: the bet sheets' label records)."""
     d = db.picks()
     if d.empty:
         return d
@@ -233,6 +234,8 @@ def best_bets() -> pd.DataFrame:
             d[c] = np.nan
     d = d.sort_values(["game_date", "id"]).reset_index(drop=True)
     d["stay_away"] = np.array([_stay_away(r) for r in d.itertuples()], dtype=bool)
+    if not with_preds:
+        return d
     preds, hits, mhits = [], [], []
     for r in d.itertuples():
         hs, as_ = r.home_score, r.away_score

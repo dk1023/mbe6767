@@ -144,6 +144,35 @@ def block_reason(sport: str, o: dict, cfg: dict) -> str:
     return ""
 
 
+def rule_list(sport: str, o: dict, cfg: dict) -> list[tuple[bool, str]]:
+    """block_reason's rules one by one with this bet's numbers, for its bet sheet: [(passed, text)]. Display only:
+    block_reason decides (keep the two in step)."""
+    r = pick_rules(cfg)
+    me = (cfg.get("min_edge") or {}).get(sport, DEFAULTS["min_edge"][sport])
+    try:
+        odds, edge = float(o["odds"]), float(o["edge"])
+    except (KeyError, TypeError, ValueError):
+        return []
+    em = o.get("edge_mkt")
+    out = [(edge >= me, f"Edge {edge:+.1%} with the model blended in (your minimum {me:.0%})")]
+    if r["price_only"]:
+        out.append((em is not None and em >= me,
+                    f"Edge {em:+.1%} against the sharp price alone: the price itself has to be good, not just the "
+                    "model's view" if em is not None else "No sharp price to check it against"))
+    mx = r["max_odds"].get(sport)
+    if mx:
+        out.append((odds <= mx + 1e-9, f"Priced {O.to_american(odds)}: no longshots past {O.to_american(mx)}"))
+    ps = [x for x in (o.get("p_win"), o.get("p_win_mkt")) if x is not None]
+    if ps:
+        gap = min(ps) - 1 / odds
+        out.append((gap >= r["min_prob_gap"], f"Its chance is {abs(100 * gap):.1f} points {'above' if gap >= 0 else 'below'} "
+                                              f"what the price needs (at least {100 * r['min_prob_gap']:.0f} above)"))
+    out.append((not o.get("stale"), f"The sharp price was fresh (no more than {r['max_stale_min']} minutes older than "
+                                    "this book's)"))
+    out.append((o.get("book") in odds_api.BETTABLE, "At a place you bet (DraftKings, Kalshi or Polymarket)"))
+    return out
+
+
 def choose_best(evals: list[dict], sport: str, cfg: dict) -> dict | None:
     """The game's best offer. A recommendable one wins (ranked by the smaller of its blended and sharp-only
     edges, which is what's shown and staked); otherwise the highest blended edge, kept as a lean with the

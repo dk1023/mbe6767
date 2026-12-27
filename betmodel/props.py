@@ -943,6 +943,7 @@ def evaluate(offers: list[dict], ladders: dict, cfg: dict, inj: dict, pm: dict |
              "p_poly": None if sp is None else sp[0], "split": split, "kref": kref,
              "kmedian": median(lad["steps"]) if lad else median(pl["steps"])}
         st = inj.get((o["team"], o["pn"])) or inj.get(((lad or pl or {}).get("team"), o["pn"]))
+        x["inj"] = st or ""  # his injury-report status, if any (the bet sheet's rule list)
         gap = p - 1 / o["odds"]
         if x["edge_mkt"] < me:
             x["block"] = "below your minimum edge"
@@ -967,6 +968,48 @@ def evaluate(offers: list[dict], ladders: dict, cfg: dict, inj: dict, pm: dict |
         else:
             x["block"] = ""
         out.append(x)
+    return out
+
+
+def rule_list(x: dict, cfg: dict) -> list[tuple[bool, str]]:
+    """evaluate()'s rules one by one with this prop's numbers, plus the simulation's veto, for its bet sheet:
+    [(passed, text)]. x: a priced prop (a game's props row or a recommended prop). Display only: evaluate()
+    decides (keep the two in step)."""
+    r, me, mx = rules(cfg), min_edge(cfg), mix()
+    try:
+        odds, p = float(x["odds"]), float(x["p_mkt"])
+    except (KeyError, TypeError, ValueError):
+        return []
+    e = x.get("edge_mkt", x.get("edge"))
+    out = [(e is not None and e >= me, f"Edge {e:+.1%} against the exchanges' price (your minimum {me:.0%})")]
+    if not r["overs"]:
+        out.append((x.get("side") != "OVER", "An under: prop overs are paused (they went 6-19 while unders went "
+                                             "55-51)"))
+    sp = x.get("split")
+    if sp is not None:
+        out.append((sp <= mx["max_split"] + 1e-9, f"Kalshi and Polymarket agree: {100 * sp:.0f} points apart (at most "
+                                                  f"{100 * mx['max_split']:.0f})"))
+    lo = x.get("edge_lo")
+    if lo is not None:
+        out.append((lo > 0, f"Still {lo:+.1%} at the worse side of the exchanges' bid/ask"))
+    if e is not None:
+        out.append((e <= r["max_edge"], f"Not a suspiciously big edge (over {r['max_edge']:.0%} is usually a stale "
+                                        "price)"))
+    out.append((r["min_odds"] - 1e-9 <= odds <= r["max_odds"] + 1e-9,
+                f"Priced {O.to_american(odds)}: between {O.to_american(r['min_odds'])} and "
+                f"{O.to_american(r['max_odds'])}"))
+    gap = p - 1 / odds
+    out.append((gap >= r["min_prob_gap"], f"Its chance is {abs(100 * gap):.1f} points {'above' if gap >= 0 else 'below'} "
+                                          f"what the price needs (at least {100 * r['min_prob_gap']:.0f} above)"))
+    if r["skip_injured"] and "inj" in x:
+        st = x.get("inj") or ""
+        out.append((not st, f"{x.get('player') or 'He'} " + (f"is on the injury report ({st})" if st else
+                                                              "wasn't on the injury report")))
+    ps = x.get("p_sim")
+    if ps is not None:
+        g = ps - p
+        out.append((not (VETO[0] < g <= VETO[1]), f"The simulation doesn't veto it: it gives {ps:.0%} (a veto is 5 "
+                                                  "to 15 points under the exchanges)"))
     return out
 
 
@@ -1195,6 +1238,42 @@ def why(p: dict) -> str:
         return ""
 
 
+def attach_history(games: dict, pj) -> int:
+    """Each NFL game's players' season so far (d['phist']: {player: playersim history plus 'team'}) for the prop
+    sheets: the players on its props board, its props and price checks, and the props already tracked on it.
+    Returns how many players got one. Never breaks a run."""
+    if pj is None:
+        return 0
+    try:
+        logged = _logged_props()
+    except Exception:
+        logged = {}
+    n = 0
+    for (h, a), d in games.items():
+        try:
+            names = {}
+            for x in (d.get("sim_lines") or []) + (d.get("props") or []) + (d.get("prop_checks") or []):
+                if x.get("player") and x.get("team") in (h, a):
+                    names.setdefault(x["player"], x["team"])
+            gd = pd.Timestamp(d["date"]).strftime("%Y-%m-%d")
+            for s in logged.get((gd, h, a), {}).values():
+                names.setdefault(split_selection(s)[0], None)
+            out = {}
+            for nm, team in names.items():
+                pn = norm(nm)
+                for t in [team] if team else [h, a]:  # a tracked prop has no team: whichever side he plays for
+                    hist = pj.history(pn, t) if pj._by.get((pn, t)) is not None or team else {}
+                    if hist:
+                        out[nm] = {**hist, "team": t}
+                        break
+            if out:
+                d["phist"] = out
+                n += len(out)
+        except Exception as e:
+            print(f"  ! player history for {a} @ {h}: {e}")
+    return n
+
+
 # ------------------------------------------------------------------------------------------------ the run step
 def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=None) -> tuple[list, list[str]]:
     """Price every NFL player prop DraftKings lists against Kalshi. Adds each game's props to its detail record
@@ -1231,6 +1310,7 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
                          + (f"; {len(e3)} game(s) didn't load" if e3 else ""))
             if pj is not None:
                 sim_lines(lines, byg_, ladders, pj, pm)
+                attach_history(byg_, pj)  # the prop sheets' game logs
             elif sim_note:
                 notes.append(sim_note)
         except Exception as e:
@@ -1309,14 +1389,15 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
                           "src": src if x["book"] == "draftkings" else "Polymarket", "p_poly": x.get("p_poly"),
                           "p_kal": x.get("p_kal"),
                           "p_sim": x.get("p_sim"), "sim_mean": x.get("sim_mean"), "sim_median": x.get("sim_median"),
-                          "ctx": x.get("ctx")})
+                          "ctx": x.get("ctx"), "inj": x.get("inj", ""), "split": x.get("split")})
             x["rec"] = True
         # the game page: prices that could be bets (inside the price window), recommended first, then best edge
         page = [x for x in shown if r["min_odds"] - 1e-9 <= x["odds"] <= r["max_odds"] + 1e-9]
         page.sort(key=lambda x: (not x.get("rec"), -x["edge_mkt"]))
         d["props"] = [{**{k: x.get(k) for k in ("player", "team", "stat", "kind", "side", "k", "line", "odds", "p_raw",
                                                 "p_mkt", "p_lo", "edge_mkt", "edge_lo", "block", "rec", "kmedian",
-                                                "p_sim", "sim_mean", "book", "p_poly", "p_kal", "ctx")},
+                                                "p_sim", "sim_mean", "book", "p_poly", "p_kal", "ctx", "inj",
+                                                "split", "sim_median")},
                        "kref": x["kref"]} for x in page[:40]]
         d["props_n"] = len(mine)
         for x in mine:
@@ -1341,6 +1422,7 @@ def nfl_props(details: list, cfg: dict, raw_injuries: dict | None = None, games=
     errs = (e1 if offers else []) + e2 + e_pm
     if errs:
         notes.append("Player props: some lists didn't load (" + "; ".join(errs[:3]) + ")")
+    attach_history(byg, pj)  # the prop sheets' game logs (board players, priced props, tracked props)
     return cands, notes
 
 

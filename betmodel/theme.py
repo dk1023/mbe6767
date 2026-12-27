@@ -71,6 +71,275 @@ PAGE_JS = """
     });
     b.parentNode.querySelectorAll('button').forEach(function (x) { x.classList.toggle('on', x === b); });
   };
+
+  // ---- bet sheets (app.py "bet sheets"): tap a bet for the numbers behind it. A sheet is copied from its
+  // <template>; a props-board line has none (bmProp builds it from the line). A player prop also gets his season
+  // against the line (hist), drawn from the page's player data (<script id="bmph">).
+  var bsLast = null, PH = {t: null, d: {}}, NS = 'http://www.w3.org/2000/svg';
+  var STAT = {pass_yds: 'passing yards', pass_att: 'pass attempts', pass_cmp: 'completions', pass_tds: 'passing TDs',
+    pass_int: 'interceptions', rush_yds: 'rushing yards', rush_att: 'carries', rec: 'receptions',
+    rec_yds: 'receiving yards', rr_yds: 'rushing + receiving yards', td: 'touchdowns', tgt: 'targets'};
+  var SHORT = {pass_yds: 'Pass yds', pass_att: 'Att', pass_cmp: 'Cmp', pass_tds: 'Pass TD', pass_int: 'INT',
+    rush_yds: 'Rush yds', rush_att: 'Car', rec: 'Rec', rec_yds: 'Rec yds', rr_yds: 'Rush+rec', td: 'TD', tgt: 'Tgt'};
+  function mk(tag, cls, txt) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (txt != null) e.textContent = txt;
+    return e;
+  }
+  function sv(tag, at, txt) {
+    var e = document.createElementNS(NS, tag);
+    for (var k in at) e.setAttribute(k, at[k]);
+    if (txt != null) e.textContent = txt;
+    return e;
+  }
+  function sheetBox() {
+    var box = document.getElementById('bmsheet');
+    if (box) return box;
+    box = mk('div', 'bsheet'); box.id = 'bmsheet'; box.hidden = true;
+    var bg = mk('div', 'bs-bg'), p = mk('div', 'bs-panel'), x = mk('button', 'bs-x', '×');
+    bg.addEventListener('click', function () { window.bmSheetClose(); });
+    p.setAttribute('role', 'dialog'); p.setAttribute('aria-modal', 'true'); p.tabIndex = -1;
+    x.type = 'button'; x.setAttribute('aria-label', 'Close');
+    x.addEventListener('click', function () { window.bmSheetClose(); });
+    p.appendChild(x); p.appendChild(mk('div', 'bs-body'));
+    box.appendChild(bg); box.appendChild(p); document.body.appendChild(box);
+    return box;
+  }
+  function showSheet(frag) {
+    var box = sheetBox(), p = box.querySelector('.bs-panel'), body = box.querySelector('.bs-body');
+    if (box.hidden) bsLast = document.activeElement;
+    body.innerHTML = ''; body.appendChild(frag);
+    var t = body.querySelector('.bs-title');
+    if (t) { t.id = 'bs-title'; p.setAttribute('aria-labelledby', 'bs-title'); } else p.removeAttribute('aria-labelledby');
+    box.hidden = false; root.classList.add('bs-lock');
+    body.querySelectorAll('.phist').forEach(function (m) {
+      try { hist(m); } catch (e) { m.textContent = ''; }
+    });
+    p.scrollTop = 0;
+    try { p.focus({preventScroll: true}); } catch (e) { p.focus(); }
+  }
+  // go: what the sheet's "Open game page" button does, when the sheet has none of its own
+  window.bmSheet = function (id, ev, go) {
+    var t = document.getElementById(id);
+    if (!t) return false;  // not on this page: the tap carries on to whatever is under it (the game card)
+    if (ev) ev.stopPropagation();
+    var f = t.content ? t.content.cloneNode(true) : document.createRange().createContextualFragment(t.innerHTML);
+    if (typeof go === 'function' && !f.querySelector('.bs-foot')) {
+      var ft = mk('div', 'bs-foot'), b = mk('button', 'bs-go', 'Open game page ›');
+      b.type = 'button';
+      b.addEventListener('click', function () { window.bmSheetClose(); go(); });
+      ft.appendChild(b);
+      (f.querySelector('.bs-in') || f).appendChild(ft);
+    }
+    showSheet(f);
+    return true;
+  };
+  window.bmSheetClose = function () {
+    var box = document.getElementById('bmsheet');
+    if (!box || box.hidden) return;
+    box.hidden = true; root.classList.remove('bs-lock');
+    if (bsLast && bsLast.focus && document.contains(bsLast)) { try { bsLast.focus({preventScroll: true}); } catch (e) {} }
+    bsLast = null;
+  };
+  // a props-board line, price check or sim pick: its cells as the table shows them, then his season
+  window.bmProp = function (row) {
+    var box = row.closest('[data-g]');
+    function at(k) { return row.getAttribute(k) || (box && box.getAttribute(k)) || ''; }
+    var p = at('data-p'), s = at('data-s'), l = at('data-l'), side = at('data-side'), gt = at('data-gt');
+    var w = mk('div', 'bs-in'), head = mk('div', 'bs-head'), top = mk('div', 'bs-top'), rec = row.querySelector('.kchip.rec');
+    top.appendChild(mk('span', 'kchip ' + (rec ? 'rec' : 'lean'), rec ? rec.textContent : 'PLAYER PROP'));
+    if (gt) top.appendChild(mk('span', 'bs-game', gt));
+    head.appendChild(top);
+    head.appendChild(mk('h5', 'bs-title', s === 'td' ? p + ' anytime TD' :
+      p + ' ' + (side === 'UNDER' ? 'under ' : 'over ') + l + ' ' + (STAT[s] || s)));
+    w.appendChild(head);
+    var tbl = row.closest('table'), hs = tbl ? tbl.querySelectorAll('thead th') : [];
+    var sec = mk('div', 'bs-sec'), dl = mk('dl', 'bs-dl');
+    sec.appendChild(mk('h6', null, 'This line'));
+    row.querySelectorAll('td').forEach(function (td, i) {
+      dl.appendChild(mk('dt', null, hs[i] ? hs[i].textContent : ''));
+      var dd = mk('dd');
+      td.childNodes.forEach(function (n) { dd.appendChild(n.cloneNode(true)); });
+      dl.appendChild(dd);
+    });
+    sec.appendChild(dl); w.appendChild(sec);
+    if (row.closest('.pboard') && !rec)
+      sec.appendChild(mk('p', 'note', "The sim pick is the side the simulation favours, not a bet: only lines tagged BET are."));
+    var m = mk('div', 'bs-sec phist');
+    [['data-g', at('data-g')], ['data-p', p], ['data-s', s], ['data-l', l], ['data-side', side]].forEach(function (a) {
+      m.setAttribute(a[0], a[1]);
+    });
+    w.appendChild(m);
+    var f = document.createDocumentFragment(); f.appendChild(w);
+    showSheet(f);
+  };
+  function phData() {
+    var s = document.getElementById('bmph'), t = s ? s.textContent : '';
+    if (t !== PH.t) { PH.t = t; try { PH.d = t ? JSON.parse(t) : {}; } catch (e) { PH.d = {}; } }
+    return PH.d;
+  }
+  function val(h, r, c) {
+    if (c === 'rr_yds') {
+      var a = val(h, r, 'rush_yds'), b = val(h, r, 'rec_yds');
+      return a == null && b == null ? null : (a || 0) + (b || 0);
+    }
+    var i = h.cols.indexOf(c);
+    return i < 0 ? null : r[i + 2];
+  }
+  function lastSeason(h, c) {
+    var y = h.ly || {};
+    if (c === 'rr_yds') return y.rush_yds == null && y.rec_yds == null ? null : (y.rush_yds || 0) + (y.rec_yds || 0);
+    return y[c] == null ? null : y[c];
+  }
+  function mean(a) { return a.length ? a.reduce(function (x, y) { return x + y; }, 0) / a.length : null; }
+  function num(x) { return x == null ? '-' : Math.abs(x) >= 10 ? String(Math.round(x)) : String(Math.round(x * 10) / 10); }
+  function step(x) {  // a round gridline step for whole-number stats: 1, 2, 5, 10, 20, 25, 50, ...
+    var p = Math.pow(10, Math.floor(Math.log(x) / Math.LN10)), r = x / p;
+    return Math.max(1, (r <= 1 ? 1 : r <= 2 ? 2 : r <= 2.5 && p >= 10 ? 2.5 : r <= 5 ? 5 : 10) * p);
+  }
+  // his season against the line: hit rate, averages, usage, injury status, a bar a game and the game log
+  function hist(m) {
+    var gid = m.getAttribute('data-g'), p = m.getAttribute('data-p'), s = m.getAttribute('data-s');
+    var l = m.getAttribute('data-l'), line = parseFloat(l), under = m.getAttribute('data-side') === 'UNDER';
+    var h = (phData()[gid] || {})[p], name = STAT[s] || s, td = s === 'td';
+    m.textContent = '';
+    m.appendChild(mk('h6', null, 'His season against this line'));
+    if (!h || !h.rows || !h.rows.length) { m.appendChild(mk('p', 'note', 'No game log for him this season.')); return; }
+    var gs = [];
+    h.rows.forEach(function (r) {
+      var v = val(h, r, s);
+      if (v != null) gs.push({wk: r[0], opp: r[1], v: v, r: r, hit: under ? v < line : v > line});
+    });
+    if (!gs.length) { m.appendChild(mk('p', 'note', 'His game log has no ' + name + '.')); return; }
+    var n = gs.length, k = gs.filter(function (g) { return g.hit; }).length;
+    var l5 = gs.slice(-5), k5 = l5.filter(function (g) { return g.hit; }).length;
+    var what = td ? 'Scored' : (under ? 'Under ' : 'Over ') + l + ' ' + name;
+    var sum = mk('p', 'ph-sum');
+    sum.appendChild(mk('b', null, what + ' in ' + k + ' of ' + n + ' games'));
+    sum.appendChild(document.createTextNode(' this season (' + Math.round(100 * k / n) + '%) · last ' + l5.length + ': ' +
+      k5 + ' of ' + l5.length));
+    m.appendChild(sum);
+    var avg = ['Average ' + num(mean(gs.map(function (g) { return g.v; }))) + ' a game this season',
+      num(mean(l5.map(function (g) { return g.v; }))) + ' in his last ' + l5.length];
+    var ly = lastSeason(h, s);
+    if (ly != null && h.ly_n) avg.push(num(ly) + ' last season (' + h.ly_n + ' games)');
+    m.appendChild(mk('p', 'ph-line', avg.join(' · ')));
+    var pos = {FB: 'RB', HB: 'RB'}[h.pos] || h.pos, use = [];
+    function u(c, lab, pc) {
+      var a = gs.map(function (g) { return val(h, g.r, c); }).filter(function (v) { return v != null; }), b = a.slice(-5);
+      if (a.length) use.push(lab + ' ' + num(mean(a)) + (pc ? '%' : ' a game') + ' (last ' + b.length + ': ' +
+        num(mean(b)) + (pc ? '%' : '') + ')');
+    }
+    if (pos === 'QB') { u('pass_att', 'Pass attempts'); u('rush_att', 'carries'); }
+    else if (pos === 'RB') { u('rush_att', 'Carries'); u('tgt', 'targets'); }
+    else { u('tgt', 'Targets'); u('tshare', 'target share', true); }
+    var who = mk('p', 'ph-line');
+    who.appendChild(document.createTextNode([pos, h.team].filter(Boolean).join(' · ') + ' · '));
+    var ok = !h.inj || /^(active|probable)$/i.test(h.inj);
+    who.appendChild(ok ? document.createTextNode('not on the injury report') :
+      mk('span', 'ph-inj', h.inj + ' on the injury report' + (h.snap != null ? ' · ' + h.snap + '% of snaps' : '')));
+    if (use.length) who.appendChild(document.createTextNode(' · ' + use.join(' · ')));
+    m.appendChild(who);
+    var lg = mk('div', 'ph-lg');
+    [['hit', td ? 'Scored' : (under ? 'Under ' : 'Over ') + l], ['miss', td ? 'No TD' : (under ? 'Not under' : 'Not over')]]
+      .forEach(function (a) { var x = mk('span'); x.appendChild(mk('i', 'sw ' + a[0])); x.appendChild(document.createTextNode(a[1])); lg.appendChild(x); });
+    m.appendChild(lg);
+    m.appendChild(chart(m, gs, line, l, under, s));
+    // the same numbers as a table (screen readers, and exact values)
+    var cols = [s].concat(pos === 'QB' ? ['pass_att', 'pass_cmp'] : pos === 'RB' ? ['rush_att', 'tgt'] : ['tgt', 'rec'])
+      .filter(function (c, i, a) { return a.indexOf(c) === i && (c === s || h.cols.indexOf(c) >= 0); });
+    var det = mk('details', 'ph-log'), tb = mk('table', 'bk'), hr = mk('tr'), body = mk('tbody');
+    det.appendChild(mk('summary', null, 'Game by game (' + n + ')'));
+    ['Wk', 'Opp'].concat(cols.map(function (c) { return SHORT[c] || c; }), ['']).forEach(function (t) { hr.appendChild(mk('th', null, t)); });
+    var th = mk('thead'); th.appendChild(hr); tb.appendChild(th);
+    gs.slice().reverse().forEach(function (g) {
+      var tr = mk('tr');
+      tr.appendChild(mk('td', null, String(g.wk))); tr.appendChild(mk('td', null, g.opp));
+      cols.forEach(function (c) { var v = val(h, g.r, c); tr.appendChild(mk('td', null, v == null ? '-' : String(v))); });
+      var rc = mk('td', g.hit ? 'ok' : 'no');
+      rc.appendChild(mk('span', null, g.hit ? '✓' : '✗')); rc.firstChild.setAttribute('aria-hidden', 'true');
+      rc.appendChild(mk('span', 'sr', g.hit ? 'hit' : 'missed'));
+      tr.appendChild(rc); body.appendChild(tr);
+    });
+    tb.appendChild(body); det.appendChild(tb); m.appendChild(det);
+  }
+  // one bar a game (newest right) against the line: the bet's side hit (green) or not (grey)
+  function chart(m, gs, line, l, under, s) {
+    var wrap = mk('div', 'ph-chart'), tip = mk('div', 'ph-tip'), td = s === 'td';
+    tip.hidden = true;
+    var W = Math.max(260, Math.round(m.clientWidth || 320)), H = 164, L = 30, R = 6, T = 18, B = 22;
+    var pw = W - L - R, ph = H - T - B, n = gs.length;
+    var hi = Math.max(line, Math.max.apply(null, gs.map(function (g) { return g.v; })), 1);
+    var st = step(hi / 3), top = Math.ceil(hi * 1.08 / st) * st;
+    function y(v) { return T + ph - ph * v / top; }
+    var svg = sv('svg', {viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, 'class': 'ph-svg', role: 'group',
+      'aria-label': 'His ' + (STAT[s] || s) + ' each game this season, against the line ' + l});
+    for (var t = 0; t <= top + 1e-9; t += st) {
+      svg.appendChild(sv('line', {x1: L, x2: W - R, y1: y(t), y2: y(t), 'class': t === 0 ? 'base' : 'grid'}));
+      svg.appendChild(sv('text', {x: L - 6, y: y(t) + 3.5, 'text-anchor': 'end', 'class': 'tick'}, num(t)));
+    }
+    var band = pw / n, bw = Math.min(24, Math.max(3, band * 0.66)), bars = [];
+    gs.forEach(function (g, i) {
+      var cx = L + band * (i + 0.5), x0 = cx - bw / 2, x1 = cx + bw / 2, yb = y(0);
+      var yt = Math.min(y(g.v), yb - 2), r = Math.min(4, bw / 2, yb - yt);
+      var b = sv('path', {'class': 'bar ' + (g.hit ? 'hit' : 'miss'), d: 'M' + x0 + ',' + yb + 'L' + x0 + ',' + (yt + r) +
+        'Q' + x0 + ',' + yt + ' ' + (x0 + r) + ',' + yt + 'L' + (x1 - r) + ',' + yt + 'Q' + x1 + ',' + yt + ' ' + x1 + ',' +
+        (yt + r) + 'L' + x1 + ',' + yb + 'Z'});
+      svg.appendChild(b); bars.push(b);
+      if (band >= 14 || (n - 1 - i) % 2 === 0)
+        svg.appendChild(sv('text', {x: cx, y: H - 6, 'text-anchor': 'middle', 'class': 'cap'}, String(g.wk)));
+    });
+    var yl = y(line), last = gs[n - 1], vy = Math.max(11, Math.min(y(last.v), y(0) - 2) - 5);
+    svg.appendChild(sv('line', {x1: L, x2: W - R, y1: yl, y2: yl, 'class': 'ref'}));
+    var clash = Math.abs(vy - (yl - 4)) < 13;  // the newest bar's label sits at the right end too
+    svg.appendChild(sv('text', {x: clash ? L + 4 : W - R, y: yl - 4, 'text-anchor': clash ? 'start' : 'end', 'class': 'reflab'},
+      td ? '1+ TD' : 'Line ' + l));
+    svg.appendChild(sv('text', {x: L + band * (n - 0.5), y: vy, 'text-anchor': 'middle', 'class': 'vlab'}, String(last.v)));
+    gs.forEach(function (g, i) {
+      var said = td ? (g.v >= 1 ? 'scored' : 'no TD') : g.v > line ? 'over' : g.v < line ? 'under' : 'on the line';
+      var hb = sv('rect', {x: L + band * i, y: T, width: band, height: ph, 'class': 'hitbox', tabindex: '0', role: 'img',
+        'aria-label': 'Week ' + g.wk + (g.opp ? ' vs ' + g.opp : '') + ': ' + g.v + ' ' + (STAT[s] || s) + ', ' + said});
+      function on() {
+        bars.forEach(function (b, j) { b.classList.toggle('on', j === i); });
+        tip.textContent = '';
+        tip.appendChild(mk('b', null, String(g.v)));
+        tip.appendChild(document.createTextNode('Wk ' + g.wk + (g.opp ? ' vs ' + g.opp : '') + ' · ' + said +
+          (g.hit ? ' ✓' : '')));
+        tip.hidden = false;
+        var sc = (svg.getBoundingClientRect().width || W) / W, cw = wrap.clientWidth, tw = tip.offsetWidth;
+        tip.style.left = Math.max(0, Math.min(cw - tw, (L + band * (i + 0.5)) * sc - tw / 2)) + 'px';
+        tip.style.top = Math.max(0, Math.min(y(g.v), y(0) - 2) * sc - tip.offsetHeight - 8) + 'px';
+      }
+      function off() { tip.hidden = true; bars[i].classList.remove('on'); }
+      hb.addEventListener('mouseenter', on); hb.addEventListener('focus', on); hb.addEventListener('click', on);
+      hb.addEventListener('mouseleave', off); hb.addEventListener('blur', off);
+      svg.appendChild(hb);
+    });
+    wrap.appendChild(svg); wrap.appendChild(tip);
+    return wrap;
+  }
+  // tapping (or Enter on) a prop line opens its sheet; Esc or the backdrop closes a sheet; Tab stays inside it
+  document.addEventListener('click', function (e) {
+    var r = e.target.closest ? e.target.closest('[data-bp]') : null;
+    if (r && !e.target.closest('a, button, summary')) window.bmProp(r);
+  });
+  document.addEventListener('keydown', function (e) {
+    var box = document.getElementById('bmsheet'), open = box && !box.hidden;
+    if (open && e.key === 'Escape') { window.bmSheetClose(); return; }
+    if (open && e.key === 'Tab') {
+      var f = box.querySelectorAll('button, [href], summary, [tabindex="0"]');
+      if (!f.length) return;
+      var a = f[0], z = f[f.length - 1], cur = document.activeElement;
+      if (e.shiftKey && (cur === a || cur === box.querySelector('.bs-panel'))) { z.focus(); e.preventDefault(); }
+      else if (!e.shiftKey && cur === z) { a.focus(); e.preventDefault(); }
+      return;
+    }
+    if (!open && (e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-bp], [data-tap]')) {
+      e.preventDefault();
+      if (e.target.matches('[data-bp]')) window.bmProp(e.target); else e.target.click();
+    }
+  });
 })();
 """
 
@@ -650,6 +919,102 @@ body.snap { --sticky-top: 122px; }
 @keyframes bm-pop { from { opacity: 0; transform: translate(-50%, 14px) scale(.98); } to { opacity: 1; transform: translate(-50%, 0); } }
 @keyframes bm-up { from { transform: translateY(100%); } to { transform: none; } }
 @keyframes bm-fade { from { opacity: 0; } to { opacity: 1; } }
+
+/* ================================================================== bet sheets (tap a bet; PAGE_JS bmSheet) */
+/* the player-history bars: the bet's side hit (green) or not (grey); validated pair, own steps for dark */
+:root { --ph-hit: #16a34a; --ph-miss: #8290a6; }
+:root[data-theme="dark"] { --ph-hit: #16a34a; --ph-miss: #5b6b85; }
+html.bs-lock, html.bs-lock body { overflow: hidden; }
+.bsheet[hidden] { display: none; }
+.bs-bg { position: fixed; inset: 0; z-index: 1075; background: rgba(2,6,23,.55); animation: bm-fade .2s ease backwards; }
+.bs-panel { position: fixed; z-index: 1076; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: min(640px, calc(100% - 32px)); max-height: min(88vh, 920px); overflow-y: auto; overscroll-behavior: contain;
+  background: var(--surface); color: var(--ink); border: 1px solid var(--line); border-radius: 22px;
+  box-shadow: var(--shadow-3); padding: 20px 20px 18px; outline: none; animation: bs-in .22s var(--ease) backwards; }
+@keyframes bs-in { from { opacity: 0; transform: translate(-50%, calc(-50% + 14px)); } to { opacity: 1; transform: translate(-50%, -50%); } }
+.bs-x { position: sticky; top: 0; float: right; z-index: 2; margin: -6px -6px 0 8px; width: 34px; height: 34px;
+  display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line); background: var(--surface-2);
+  color: var(--ink-2); font-size: 1.3rem; line-height: 1; cursor: pointer; }
+.bs-x:hover { color: var(--ink); border-color: var(--line-2); }
+.bs-x:focus-visible, .bs-open:focus-visible, .bs-go:focus-visible, [data-bp]:focus-visible, [data-tap]:focus-visible,
+.ph-log summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.bs-top { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; padding-right: 36px; }
+.bs-game { color: var(--muted); font-size: .78rem; }
+.bs-title { font-size: 1.2rem; font-weight: 800; letter-spacing: -.015em; line-height: 1.3; margin: 9px 0 2px; color: var(--ink); }
+.bs-sub { color: var(--ink-2); font-size: .86rem; }
+.bs-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(108px, 1fr)); gap: 8px; margin: 14px 0 2px; }
+.bs-tile { background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 9px 11px; min-width: 0; }
+.bs-tile .k { color: var(--muted); font-size: .63rem; font-weight: 700; text-transform: uppercase; letter-spacing: .07em; }
+.bs-tile .v { font-size: 1.14rem; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; margin-top: 1px; }
+.bs-tile .v.pos { color: var(--good-ink); } .bs-tile .v.neg { color: var(--bad-ink); }
+.bs-tile .s { color: var(--muted); font-size: .72rem; line-height: 1.35; margin-top: 1px; }
+.bs-sec { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.bs-sec h6 { font-weight: 700; text-transform: uppercase; letter-spacing: .08em; font-size: .68rem; color: var(--muted); margin: 0 0 8px; }
+.bs-sec p { font-size: .87rem; color: var(--ink-2); line-height: 1.55; margin: 0 0 6px; }
+.bs-sec p.note { color: var(--muted); font-size: .8rem; margin-top: 6px; }
+.bs-checks { list-style: none; padding: 0; margin: 0; font-size: .85rem; }
+.bs-checks li { display: flex; gap: 9px; padding: 4px 0; color: var(--ink-2); line-height: 1.45; }
+.bs-checks .ck { flex: none; width: 18px; height: 18px; margin-top: 1px; display: grid; place-items: center; border-radius: 50%;
+  font-size: .68rem; font-weight: 800; }
+.bs-checks li.ok .ck { background: var(--good-soft); color: var(--good-ink); border: 1px solid var(--good-line); }
+.bs-checks li.no .ck { background: var(--bad-soft); color: var(--bad-ink); border: 1px solid var(--bad-line); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap; }
+.bs-dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: .85rem; }
+.bs-dl dt { color: var(--muted); font-weight: 600; }
+.bs-dl dd { margin: 0; color: var(--ink-2); min-width: 0; }
+.bs-dl dd small { display: block; color: var(--muted); font-size: .76rem; }
+.bs-dl dd .kchip { margin-right: 2px; }
+.bs-foot { margin-top: 16px; display: flex; justify-content: flex-end; }
+.bs-go, .bs-open { border: 1px solid var(--line-2); background: var(--surface); color: var(--ink); border-radius: 999px;
+  padding: 7px 14px; font: inherit; font-size: .82rem; font-weight: 700; cursor: pointer; }
+.bs-go:hover, .bs-open:hover { border-color: var(--brand); color: var(--brand); }
+.reco .bs-open { margin-top: 10px; }
+.bm-card .tapmore { color: var(--brand); font-weight: 700; }
+.bline.tap { cursor: pointer; transition: border-color .2s; }
+.bline.tap:hover { border-color: var(--line-2); }
+.bline .bwhy { color: var(--brand); font-weight: 700; font-size: .76rem; white-space: nowrap; }
+[data-bp] { cursor: pointer; }
+table.bk tr[data-bp]:hover td, tr[data-tap]:hover td { background: var(--surface-2); }
+.phint { color: var(--muted); font-size: .76rem; margin: -4px 0 8px; }
+.ph-sum { color: var(--ink) !important; font-size: .9rem !important; }
+.ph-line { font-size: .82rem !important; }
+.ph-inj { display: inline-flex; border-radius: 999px; padding: 0 8px; font-size: .74rem; font-weight: 700;
+  background: var(--warn-soft); color: var(--warn-ink); border: 1px solid var(--warn-line); }
+.ph-lg { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: .76rem; color: var(--ink-2); margin: 10px 0 2px; }
+.ph-lg span { display: inline-flex; align-items: center; gap: 6px; }
+.ph-lg .sw { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.ph-lg .sw.hit, .ph-svg .bar.hit { background: var(--ph-hit); fill: var(--ph-hit); }
+.ph-lg .sw.miss, .ph-svg .bar.miss { background: var(--ph-miss); fill: var(--ph-miss); }
+.ph-chart { position: relative; margin-top: 2px; }
+.ph-svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+.ph-svg .grid { stroke: var(--line); stroke-width: 1; }
+.ph-svg .base { stroke: var(--line-2); stroke-width: 1; }
+.ph-svg .tick, .ph-svg .cap { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.ph-svg .bar { transition: opacity .15s; }
+.ph-svg .bar.on { opacity: .7; }
+.ph-svg .ref { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.ph-svg .reflab, .ph-svg .vlab { font-size: 10.5px; font-weight: 700; paint-order: stroke; stroke: var(--surface);
+  stroke-width: 3px; stroke-linejoin: round; }
+.ph-svg .reflab { fill: var(--ink-2); } .ph-svg .vlab { fill: var(--ink); }
+.ph-svg .hitbox { fill: transparent; outline: none; }
+.ph-svg .hitbox:focus-visible { stroke: var(--brand); stroke-width: 1.5; }
+.ph-tip { position: absolute; z-index: 3; pointer-events: none; white-space: nowrap; border-radius: 8px; padding: 5px 9px;
+  background: var(--ink); color: var(--surface); font-size: .74rem; box-shadow: var(--shadow-2); }
+.ph-tip[hidden] { display: none; }
+.ph-tip b { font-size: .86rem; margin-right: 6px; }
+.ph-log { margin-top: 10px; }
+.ph-log summary { cursor: pointer; font-size: .8rem; font-weight: 700; color: var(--ink-2); }
+.ph-log table { margin-top: 8px; }
+.ph-log td.ok { color: var(--good-ink); font-weight: 800; } .ph-log td.no { color: var(--muted); font-weight: 800; }
+@media (max-width: 640px) {
+  .bs-panel { left: 0; right: 0; top: auto; bottom: 0; transform: none; width: 100%; max-height: 90vh;
+    border-radius: 22px 22px 0 0; border-bottom: 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom));
+    animation: bm-up .28s var(--ease) backwards; }
+  .bs-panel::before { content: ""; display: block; width: 38px; height: 4px; border-radius: 999px; background: var(--line-2);
+    margin: -8px auto 10px; }
+  .bs-dl { grid-template-columns: 1fr; gap: 1px; } .bs-dl dd { margin-bottom: 8px; }
+  .bs-tiles { grid-template-columns: repeat(2, 1fr); }
+}
 
 /* ================================================================== small screens */
 @media (max-width: 600px) {

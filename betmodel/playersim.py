@@ -45,6 +45,12 @@ MATCHUP_K = 6.0      # a defense's factor is pulled toward 1 (average) by this m
 MATCHUP_HL = 8.0     # half-life, in the defense's games, of its earlier games
 PG = {"QB": "QB", "RB": "RB", "FB": "RB", "HB": "RB", "WR": "WR", "TE": "TE"}
 PG_NAME = {"QB": "quarterbacks", "RB": "running backs", "WR": "wide receivers", "TE": "tight ends"}
+# A prop sheet's game log (Projector.history): the numbers that matter for each position, one row a game
+HIST_COLS = {"QB": ["pass_att", "pass_cmp", "pass_yds", "pass_tds", "pass_int", "rush_att", "rush_yds", "td"],
+             "RB": ["rush_att", "rush_yds", "tgt", "rec", "rec_yds", "td"],
+             "WR": ["tgt", "rec", "rec_yds", "td", "tshare", "rush_att", "rush_yds"],
+             "TE": ["tgt", "rec", "rec_yds", "td", "tshare"]}
+HIST_SRC = {**COLS, "tgt": "targets", "tshare": "target_share", "td": "td"}
 
 
 def load(seasons=(2025, 2026), max_age_h: float = 12) -> pd.DataFrame:
@@ -214,6 +220,28 @@ class Projector:
         if m is not None:
             out.update({"opp": opp, "pg": PG[pos], "f": round(m[0], 3), "rank": m[1], "of": m[2], "n": m[3]})
         return out
+
+    def history(self, pn: str, team: str, last: int = 17) -> dict:
+        """A prop sheet's view of his season: his games this season (newest last, up to `last`, for any team at
+        his position) in the numbers that matter for his position (HIST_COLS; target share in %), and last
+        season's averages. {} when he has no games."""
+        g = self.player(pn, team)
+        if g is None or g.empty:
+            return {}
+        pos = str(g["position"].iloc[-1])
+        cols = HIST_COLS.get(PG.get(pos, ""), HIST_COLS["WR"])
+        h = self.d[(self.d["pn"] == pn) & (self.d["position"] == pos)]  # a traded player's games for both teams
+        cur, prev = h[h["season"] == self.season].tail(last), h[h["season"] == self.season - 1]
+
+        def col(frame, c):
+            v = pd.to_numeric(frame[HIST_SRC[c]], errors="coerce") if HIST_SRC[c] in frame else \
+                pd.Series(0.0, index=frame.index)
+            return v.fillna(0.0) * (100 if c == "tshare" else 1)
+        vals = {c: col(cur, c).round().astype(int).tolist() for c in cols}
+        rows = [[int(w), str(o) if isinstance(o, str) else "", *[vals[c][i] for c in cols]]
+                for i, (w, o) in enumerate(zip(cur["week"], cur["opponent_team"]))]
+        ly = {c: round(float(col(prev, c).mean()), 1) for c in cols} if len(prev) else {}
+        return {"pos": pos, "season": self.season, "cols": cols, "rows": rows, "ly": ly, "ly_n": int(len(prev))}
 
     def player(self, pn: str, team: str, before_order: int | None = None) -> pd.DataFrame | None:
         g = self._by.get((pn, team))

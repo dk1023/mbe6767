@@ -207,19 +207,28 @@ def earlier_block(res, unit, onclick=None):
     if not rows:
         return None
     games = {engine.game_id(x): (i, x) for i, x in enumerate(res.games)}
-    body, show = [], 6  # the first few; a button shows the rest (a long list pushed everything else far down a phone)
+    body, sheets, show = [], [], 6  # the first few; a button shows the rest (a long list pushed the rest down a phone)
     for n, p in enumerate(rows[:60]):
         gi = games.get(f"{p['sport']}|{p['home']}|{p['away']}")
         match = f"{p['away']} @ {p['home']}" if p["sport"] == "nfl" else f"{p['home']} v {p['away']}"
         when_txt = when(gi[1]) if gi else pd.Timestamp(p["game_date"]).strftime("%a %d %b")
         units = (p.get("stake") or 0) / unit if unit else 0
+        nav = onclick(gi[0], gi[1]) if (onclick and gi) else None
+        sid = sheet_id("e", n, p["sport"], p["home"], p["away"])
+        try:  # tapping the row opens its sheet (and the sheet has the game page button)
+            sh = logged_sheet(gi[1] if gi else None, p, sid, unit, open_js=nav)
+        except Exception:
+            sh = None
+        if sh is not None:
+            sheets.append(sh)
         body.append(ui.tags.tr(
             ui.tags.td(match, ui.tags.small(when_txt)),
             ui.tags.td(ui.tags.b(engine.describe_bet(p)),
                        ui.tags.small(f"found at {amer(p['odds'])} on {BOOKS.get(p['book'], p['book'])}"
                                      f"{venue_price(p)} · edge then {O.spct(p['edge'])}" if p.get("edge") is not None else "")),
             ui.tags.td(ui.tags.b(f"{amer(p['odds'])} or better"), ui.tags.small(f"{units:g}u")),
-            onclick=onclick(gi[0], gi[1]) if (onclick and gi) else None, class_="more" if n >= show else None))
+            onclick=f"bmSheet('{sid}', event)" if sh is not None else nav, class_="more" if n >= show else None,
+            **({"tabindex": "0", "data-tap": ""} if sh is not None or nav else {})))
     more = (ui.tags.button(f"Show all {len(body)}", type="button", class_="morebtn",
                            onclick="this.closest('.earlier').classList.add('all'); this.remove();")
             if len(body) > show else None)
@@ -228,8 +237,9 @@ def earlier_block(res, unit, onclick=None):
         ui.tags.tbody(*body), class_="bk"), more,
         ui.div("Recommended on an earlier run and still open: this run didn't list them again, usually because it "
                "couldn't see their price (DraftKings' prop prices come from your PC). Each is still worth taking at "
-               "the price shown or better; check it first. They're tracked in the Pick tracker.", class_="note"),
-        class_="sect panel earlier")
+               "the price shown or better; check it first. They're tracked in the Pick tracker. Tap one for the "
+               "numbers behind it.", class_="note"),
+        *sheets, class_="sect panel earlier")
 
 
 def track_line() -> str:
@@ -295,8 +305,10 @@ def status_bar(r):
 
 
 # ---------------------------------------------------------------------------------- game list
-def game_card(i, d, active, onclick=None):
-    """onclick: override for the static snapshot page (default talks to the live Shiny app)."""
+def game_card(i, d, active, onclick=None, sheet=None):
+    """onclick: override for the static snapshot page (default talks to the live Shiny app). sheet: the id of the
+    game's bet sheet, opened by tapping its bet line, with onclick as its game page button (the phone page: the
+    sheet on the game's own page). Default: the app's game list keeps one per game (list_sheets)."""
     h, a = team_meta(d, "home"), team_meta(d, "away")
     st = (d.get("espn") or {}).get("state")
     show_score = st in ("in", "post")
@@ -327,7 +339,8 @@ def game_card(i, d, active, onclick=None):
         books = f"Books {pct(ps[0])} / {pct(ps[1])} / {pct(ps[2])}" if ps else "Books -"
     line = ui.div(pred, ui.span(" · ".join(x for x in (sim_txt, books) if x)), class_="gline")
     (first, fs), (second, ss) = ((a, "away"), (h, "home")) if d["sport"] == "nfl" else ((h, "home"), (a, "away"))
-    return ui.div(ui.div(*top, class_="gtop"), row(first, fs), row(second, ss), line, best_line(d),
+    return ui.div(ui.div(*top, class_="gtop"), row(first, fs), row(second, ss), line,
+                  best_line(d, sheet or sheet_id("l", engine.game_id(d)), onclick if sheet else None),
                   class_="gcard active" if active else "gcard",
                   onclick=onclick or (f"bmActive({i}); " + click("pick_game", str(i)) + OPEN), id=f"c{i}",
                   **{"data-comp": d["comp"], "data-kind": game_kind(d)})
@@ -712,21 +725,28 @@ def block_note(bb) -> str:
     return "" if not blk or blk.startswith("below") else f"Not recommended: {blk}."
 
 
-def best_line(d):
-    """One line for the game card: the model's best bet and how strong it is."""
+def best_line(d, sid=None, nav=None):
+    """One line for the game card: the model's best bet and how strong it is. sid: its bet sheet (tapping the line
+    opens it; where the page doesn't have it, the tap opens the game page as before). nav: the sheet's button to
+    the game page, when the sheet has none of its own."""
     if d.get("started"):
         return ui.div("No bet: the game had started when the model ran", class_="bline muted")
     bb = best_bet(d)
     if bb is None:
         return ui.div("Best bet: no bookable prices yet", class_="bline")
+    go = f", function () {{ {nav} }}" if nav else ""
+    tap = ({"onclick": f"bmSheet('{sid}', event{go})", "title": "The numbers behind this bet"} if sid else {})
+    why = ui.span("Why ›", class_="bwhy") if sid else None
     if bb["kind"] == "away":  # the reason first; the bet it would have been, muted, so it isn't read as a pick
         return ui.div(ui.span(bb["label"], class_="kchip away"), ui.span(bb["away_short"].capitalize(), class_="bb"),
-                      ui.span(f"skip {bb['bet']} {bb['price']}", class_="bm"), result_chip(d), class_="bline")
+                      ui.span(f"skip {bb['bet']} {bb['price']}", class_="bm"), result_chip(d), why,
+                      class_="bline tap" if sid else "bline", **tap)
     # least-bad: likely, but the price charges for it (its value is shown, so 'likely' isn't mistaken for 'good')
     extra = f"{bb['prob']:.0%} likely · value {O.spct(bb['edge'])}" if bb["kind"] == "neg" else f"edge {O.spct(bb['edge'])}"
     return ui.div(ui.span(bb["label"], class_=f"kchip {bb['kind']}"),
                   ui.span(f"{bb['bet']} {bb['price']}", class_="bb"),
-                  ui.span(f"{bb['book']} · {extra}", class_="bm"), result_chip(d), class_="bline")
+                  ui.span(f"{bb['book']} · {extra}", class_="bm"), result_chip(d), why,
+                  class_="bline tap" if sid else "bline", **tap)
 
 
 def bet_side(d, b) -> str:
@@ -867,6 +887,13 @@ def all_bets_table(games, onclick_for, unit, ran_at=None):
 
 def reco_box(d, unit):
     b = d.get("best")
+    sid = sheet_id("g", engine.game_id(d))
+    try:  # the bet's sheet (the numbers behind it); never let it break the game page
+        sheet = game_sheet(d, sid, unit)
+    except Exception:
+        sheet = None
+    more = (ui.tags.button("Full breakdown ›", type="button", class_="bs-open", onclick=f"bmSheet('{sid}')",
+                           **{"aria-haspopup": "dialog"}) if sheet else None)
     if not d.get("pick") or not b:
         bb = best_bet(d)
         if bb is None:
@@ -881,7 +908,7 @@ def reco_box(d, unit):
                           ui.div(f"Its {was} would have been {bb['bet']} {bb['price']} at {bb['book']}"
                                  f"{bb.get('venue_price') or ''} (model gives it {bb['prob']:.1%}, edge "
                                  f"{O.spct(bb['edge'])}): not worth risking a unit here.", class_="note"),
-                          class_="reco lean-box away")
+                          more, sheet, class_="reco lean-box away")
         why = ((block_note(bb) or f"Below your {bb['min_edge']:.0%} minimum edge, so it isn't logged as a pick.")
                + f" If you play it, keep it to the minimum 0.5u (${0.5 * unit:,.2f})." if bb["kind"] == "lean" else
                "No price on this game has value, so this is the outcome the model thinks is most likely to happen. "
@@ -893,7 +920,7 @@ def reco_box(d, unit):
                              f"(fair price {bb['fair']})  -  edge {O.spct(bb['edge'])}"),
                       ui.div(bb["prices"], class_="note") if bb.get("prices") else None,
                       ui.div(ui.tags.b("Why: "), bb["why"], class_="why") if bb.get("why") else None,
-                      ui.div(why, class_="note"), class_=f"reco lean-box {bb['kind']}")
+                      ui.div(why, class_="note"), more, sheet, class_=f"reco lean-box {bb['kind']}")
     units = slate.units_for(b["model_prob"], b["odds"], slate.user_config())
     wtxt = why_text(d, b, "rec")
     return ui.div(ui.div("Recommended bet", class_="barlabel"),
@@ -903,7 +930,322 @@ def reco_box(d, unit):
                   ui.div(ui.tags.b("Why: "), wtxt, class_="why") if wtxt else None,
                   ui.div(prices_line(d, b), class_="note") if prices_line(d, b) else None,
                   ui.div(f"Fair price {amer(1 / b['model_prob'])}; only bet at {amer(b['odds'])} or better.", class_="note"),
-                  class_="reco")
+                  more, sheet, class_="reco")
+
+
+# ---------------------------------------------------------------------------------- bet sheets
+# Tap a bet to open its sheet (theme.PAGE_JS bmSheet): the numbers behind it, why, the rules it passed, how bets
+# like it have done so far, and for an NFL player prop his season game by game against the line (bmHist, drawn
+# from ph_script's data). The PC app and the phone page share these. A sheet lives in a <template> beside its bet;
+# a props-board line has none: bmProp builds its sheet from the line itself.
+_REC: dict = {"t": 0.0, "v": None}
+KIND_WORD = {"rec": "Recommended", "lean": "Lean", "neg": "Least-bad", "away": "Stay-away"}
+
+
+def sheet_id(*parts) -> str:
+    """An element id for a bet's sheet: 'bs-' and the parts, letters and digits only."""
+    return "bs-" + re.sub(r"[^A-Za-z0-9]+", "-", "-".join(str(p) for p in parts)).strip("-")
+
+
+def records() -> dict:
+    """How each kind of bet has done so far (kept 2 minutes): (sport, kind) -> results.bet_record for game bets,
+    one per game as on the Results page ('away': the stay-away games, never bet, kept out of 'lean' and 'neg'),
+    and ('prop', 'OVER' / 'UNDER') for the tracked player props."""
+    import time
+    if _REC["v"] is not None and time.time() - _REC["t"] < 120:
+        return _REC["v"]
+    from . import results as R
+    out = {}
+    try:
+        d = R.best_bets(with_preds=False)
+        for sport in ("nfl", "soccer"):
+            s = d[d["sport"] == sport] if len(d) else d
+            if not len(s):
+                continue
+            for k, m in (("rec", s["source"] == "auto"), ("lean", (s["source"] == "lean") & ~s["stay_away"]),
+                         ("neg", (s["source"] == "leastbad") & ~s["stay_away"]), ("away", s["stay_away"])):
+                out[(sport, k)] = R.bet_record(s[m])
+    except Exception:
+        pass
+    try:
+        p = db.picks()
+        p = p[(p["market"] == "PROP") & (p["source"] == "auto")]
+        side = p["selection"].map(lambda s: PR.split_selection(s)[2])
+        for sd in ("OVER", "UNDER"):
+            q = p[side == sd]
+            q = q.assign(u1=np.where(q["status"] == "won", q["odds"] - 1, np.where(q["status"] == "lost", -1.0, 0.0)))
+            out[("prop", sd)] = R.bet_record(q)
+    except Exception:
+        pass
+    _REC.update(t=time.time(), v=out)
+    return out
+
+
+def _wl(r) -> str:
+    return f"{r['w']}-{r['l']}" + (f"-{r['p']}" if r.get("p") else "")
+
+
+def _tile(k, v, s=None, tone=None):
+    return ui.div(ui.div(k, class_="k"), ui.div(v, class_="v" + (f" {tone}" if tone else "")),
+                  ui.div(s, class_="s") if s else None, class_="bs-tile")
+
+
+def _sec(title, *body):
+    body = [b for b in body if b]
+    return ui.div(ui.h6(title), *body, class_="bs-sec") if body else None
+
+
+def _rules(items):
+    """[(passed, text)] -> the sheet's rule list: a tick or a cross on each (and the words, for screen readers)."""
+    if not items:
+        return None
+    n_ok = sum(1 for ok, _ in items if ok)
+    return _sec("Passed every rule" if n_ok == len(items) else f"Passed {n_ok} of {len(items)} rules",
+                ui.tags.ul(*[ui.tags.li(ui.span("✓" if ok else "✗", class_="ck", **{"aria-hidden": "true"}),
+                                        ui.span("Passed: " if ok else "Not passed: ", class_="sr"), ui.span(txt),
+                                        class_="ok" if ok else "no") for ok, txt in items], class_="bs-checks"))
+
+
+def _game_txt(d) -> str:
+    match = (f"{d['away']} @ {d['home']}" if d["sport"] == "nfl" else
+             f"{team_meta(d, 'home')['name']} v {team_meta(d, 'away')['name']}")
+    return f"{match} · {when(d)}"
+
+
+def _sheet(sid, head, *body, open_js=None):
+    """The <template> a bet's sheet is copied from when it's tapped (bmSheet). open_js: a button to its game page."""
+    foot = (ui.div(ui.tags.button("Open game page ›", type="button", class_="bs-go",
+                                  onclick="bmSheetClose(); " + open_js), class_="bs-foot") if open_js else None)
+    return ui.tags.template(ui.div(head, *[b for b in body if b], foot, class_="bs-in"), id=sid)
+
+
+def _head(chip, chip_cls, game, title, sub):
+    return ui.div(ui.div(ui.span(chip, class_=f"kchip {chip_cls}"), ui.span(game, class_="bs-game") if game else None,
+                         class_="bs-top"),
+                  ui.h5(title, class_="bs-title"), ui.div(sub, class_="bs-sub") if sub else None, class_="bs-head")
+
+
+def _game_facts(d):
+    """The game in a few lines: the prediction, model against market, injuries or lineups, weather."""
+    rows = [("Prediction", pred_text(d))]
+    if d["sport"] == "nfl":
+        mk = d.get("mu_market")
+        rows.append(("Margin", f"model {side_name(d, d['mu_model'])}" + (f" · market {side_name(d, mk)}"
+                                                                         if mk is not None else "")))
+        rows.append(("Total", f"model {d['tau_model']:.1f}" + (f" · market {d['tau_market']:.1f}"
+                                                               if d.get("tau_market") else "")))
+        qb, ip = d.get("qbs") or {}, d.get("inj_pts") or {}
+        if qb.get("away") and qb.get("home"):
+            rows.append(("Quarterbacks", f"{d['away']} {qb['away'][0]} · {d['home']} {qb['home'][0]}"))
+        if ip:
+            rows.append(("Injuries", f"{d['away']} {ip.get('away', 0):+.1f} pts · {d['home']} {ip.get('home', 0):+.1f} "
+                                     "pts on their expected score"))
+        wt = weather_text(d)
+        if wt:
+            rows.append(("Weather", wt))
+    else:
+        hn, an = team_meta(d, "home")["name"], team_meta(d, "away")["name"]
+        xg, pm, ps = d.get("xg"), d.get("p_model"), d.get("sharp_1x2")
+        if xg:
+            rows.append(("Expected goals", f"{hn} {xg[0]:.1f} - {xg[1]:.1f} {an}"))
+        if pm:
+            rows.append(("Model alone", f"{hn} {pm[0]:.0%} · draw {pm[1]:.0%} · {an} {pm[2]:.0%}"))
+        if ps:
+            rows.append(("Market", f"{hn} {ps[0]:.0%} · draw {ps[1]:.0%} · {an} {ps[2]:.0%}"))
+        lt = lineup_text(d, hn, an)
+        if lt:
+            rows.append(("Lineups", lt))
+    return _sec("The game", ui.tags.dl(*[x for k, v in rows if v for x in (ui.tags.dt(k), ui.tags.dd(v))],
+                                       class_="bs-dl"))
+
+
+def game_sheet(d, sid, unit, open_js=None):
+    """A game's bet sheet: its best bet (recommended, lean, least-bad or stay away), the model's and the market's
+    chances against what the price needs, why, the rules, the game, and how bets of its kind have done."""
+    from . import picks as PK
+    bb, gb = best_bet(d), PK.game_bet(d)
+    if bb is None or gb is None:
+        return None
+    b, kind = gb[1], bb["kind"]
+    v = PK.bet_views(d, b) or {}
+    need = 1 / b["odds"]
+    sport = "NFL" if d["sport"] == "nfl" else "soccer"
+    stake = (f"{bb['units']:g}u (${bb['units'] * unit:,.2f})" if bb["units"] else "")
+    title = (f"Skip: {bb['bet']} {bb['price']}" if kind == "away" else f"{bb['bet']} {bb['price']}")
+    head = _head(bb["label"], kind, _game_txt(d), title,
+                 " · ".join(t for t in (f"at {bb['book']}{bb.get('venue_price') or ''}",
+                                        "" if kind == "away" else stake) if t))
+    m_, k_, f_ = v.get("model"), v.get("mkt"), v.get("fair")
+    tiles = ui.div(
+        _tile("Model alone", f"{m_:.0%}" if m_ is not None else "-", "its own ratings"),
+        _tile("Market", f"{k_:.0%}" if k_ is not None else "-", "Kalshi + Polymarket, no vig"),
+        _tile("Blended", f"{(f_ if f_ is not None else bb['prob']):.0%}", "the chance used"),
+        _tile("Price needs", f"{need:.0%}", f"{bb['price']} to break even"),
+        _tile("Edge", O.spct(bb["edge"]), "expected profit per $1", tone="pos" if bb["edge"] > 0 else "neg"),
+        class_="bs-tiles")
+    why = _sec("Why",
+               ui.p(bb["away"]) if kind == "away" and bb.get("away") else None,
+               ui.p(AWAY_NOTE, class_="note") if kind == "away" else None,
+               ui.p(bb["why"]) if bb.get("why") else None,
+               ui.p("No price on this game has value, so this is the outcome the model thinks is most likely. "
+                    "Likely isn't the same as profitable: the books charge for it.", class_="note")
+               if kind == "neg" else None,
+               ui.p(f"Below your {bb['min_edge']:.0%} minimum edge, so it isn't a pick. If you play it, keep it to the "
+                    f"minimum 0.5u (${0.5 * unit:,.2f}).", class_="note")
+               if kind == "lean" and not block_note(bb) else None)
+    rules = _rules(slate.rule_list(d["sport"], b, slate.user_config())) if kind in ("rec", "lean") else None
+    prices = _sec("Prices", ui.p(re.sub(r"^Prices:\s*", "", bb["prices"]))) if bb.get("prices") else None
+    rc = records().get((d["sport"], kind))
+    if kind == "away":
+        rtxt = (f"Stay-away {sport} games so far (never bet): {_wl(rc)}. Betting them at 1 unit each would have made "
+                f"{rc['units']:+.2f}u." if rc and rc.get("n") else "")
+    else:
+        rtxt = (f"{KIND_WORD[kind]} {sport} game bets so far: {_wl(rc)}, {rc['units']:+.2f}u at 1 unit each."
+                if rc and rc.get("n") else "")
+    record = _sec("How bets like this have done", ui.p(rtxt) if rtxt else ui.p("None graded yet.", class_="note"),
+                  ui.p(track_line(), class_="note") if kind == "rec" and track_line() else None)
+    return _sheet(sid, head, tiles, why, rules, _game_facts(d), prices, record, open_js=open_js)
+
+
+def _phist(d, player, stat, line, side):
+    """Where bmHist draws his season (from ph_script's data)."""
+    if d is None or d.get("sport") != "nfl" or line is None or pd.isna(line):
+        return None
+    return ui.div(class_="bs-sec phist", **{"data-g": engine.game_id(d), "data-p": player, "data-s": stat,
+                                            "data-l": f"{float(line):g}",
+                                            "data-side": "UNDER" if side == "UNDER" else "OVER"})
+
+
+def _prop_record(side: str):
+    r = records().get(("prop", side))
+    if not r or not r.get("n"):
+        return None
+    paused = " (paused since Dec 27)" if side == "OVER" and not PR.rules(slate.user_config())["overs"] else ""
+    return _sec("How bets like this have done",
+                ui.p(f"Tracked prop {side.lower()}s so far{paused}: {_wl(r)}, {r['units']:+.2f}u at 1 unit each."))
+
+
+def prop_sheet(d, p, sid, unit, open_js=None):
+    """A player prop's sheet: the price against the exchanges and the simulation, why, the rules, his season game
+    by game against the line, and how tracked props on that side have done. p: a recommended prop or a game's
+    props row."""
+    player, stat, side = p["player"], p["stat"], p["side"]
+    rec = bool(p.get("rec")) or p.get("source") == "auto"
+    odds = float(p["odds"])
+    e = p.get("edge_mkt", p.get("edge"))
+    units = p.get("units") or ((p.get("stake") or 0) / unit if unit else 0)
+    venue = "Polymarket" if p.get("book") == "polymarket_buy" else "DraftKings"
+    head = _head("RECOMMENDED" if rec else "PLAYER PROP", "rec" if rec else "lean", _game_txt(d) if d else "",
+                 f"{PR.describe(p)} {amer(odds)}",
+                 f"at {venue}" + (f" · {units:g}u (${units * unit:,.2f})" if rec and units else ""))
+    pm, pk, pp, ps = p.get("p_mkt"), p.get("p_kal"), p.get("p_poly"), p.get("p_sim")
+    ex = " · ".join(t for t in ((f"Kalshi {pk:.0%}" if pk is not None else ""),
+                                (f"Poly {pp:.0%}" if pp is not None else "")) if t) or "the exchanges"
+    mid = p.get("sim_median") if p.get("sim_median") is not None else p.get("sim_mean")
+    tiles = ui.div(
+        _tile("Price needs", f"{1 / odds:.0%}", f"{amer(odds)} to break even"),
+        _tile("Exchanges", f"{pm:.0%}" if pm is not None else "-", ex),
+        _tile("Simulation", f"{ps:.0%}" if ps is not None else "-",
+              f"his middle game {mid:.0f}" if mid is not None and stat != "td" else "the model's own games"),
+        _tile("Edge", O.spct(e) if e is not None else "-", "vs the exchanges",
+              tone=None if e is None else "pos" if e > 0 else "neg"),
+        class_="bs-tiles")
+    wtxt = PR.why({**p, "edge": e}) if e is not None else ""
+    blk = str(p.get("block") or "")
+    why = _sec("Why", ui.p(wtxt) if wtxt else None,
+               ui.p(f"Not a bet: {blk}.", class_="note") if blk and not rec else None)
+    items = PR.rule_list(p, slate.user_config())
+    if rec:
+        items.append((True, "One prop per player, at most three a game (they move together)"))
+    return _sheet(sid, head, tiles, why, _rules(items), _phist(d, player, stat, p.get("line"), side),
+                  _prop_record("UNDER" if side == "UNDER" else "OVER"), open_js=open_js)
+
+
+def logged_sheet(d, p, sid, unit, open_js=None):
+    """A bet logged on an earlier run that's still open: what it was found at and, for a player prop, his season
+    against the line."""
+    prop = p["market"] == "PROP"
+    units = (p.get("stake") or 0) / unit if unit else 0
+    mp = p.get("model_prob")
+    title = (PR.describe(p) if prop else engine.describe_bet(p)) + f" {amer(p['odds'])}"
+    head = _head("STILL OPEN", "lean", _game_txt(d) if d else "", title,
+                 f"found at {BOOKS.get(p['book'], p['book'])} · {units:g}u (${units * unit:,.2f})")
+    tiles = ui.div(_tile("Take it at", f"{amer(p['odds'])}", "or better"),
+                   _tile("Its chance then", f"{mp:.0%}" if mp else "-", "exchanges" if prop else "model + market"),
+                   _tile("Edge then", O.spct(p["edge"]) if p.get("edge") is not None else "-", "when it was found"),
+                   _tile("Fair price", amer(1 / mp) if mp else "-", "no edge at this price"), class_="bs-tiles")
+    note = _sec("Why it's here", ui.p(
+        "Recommended on an earlier run and still open: this run didn't list it again, usually because it couldn't see "
+        "its price (DraftKings' prop prices come from your PC). It's still worth taking at the price shown or "
+        "better; check it first. It's tracked in the Pick tracker."))
+    hist = rec = None
+    if prop:
+        player, stat, side, _ = PR.split_selection(p.get("selection"))
+        hist, rec = _phist(d, player, stat, p.get("line"), side), _prop_record("UNDER" if side == "UNDER" else "OVER")
+    return _sheet(sid, head, tiles, note, hist, rec, _game_facts(d) if d and not prop else None, open_js=open_js)
+
+
+def card_sheet(p, gd, n, unit, open_js=None):
+    """(sheet template, its id) for a Bets to take card (a recommended bet), or (None, '') when there's none."""
+    sid = sheet_id("c", n, p.get("sport"), p.get("home"), p.get("away"))
+    try:
+        if p["market"] == "PROP":
+            return prop_sheet(gd, {**p, "rec": True}, sid, unit, open_js), sid
+        return (game_sheet(gd, sid, unit, open_js), sid) if gd else (None, "")
+    except Exception:
+        return None, ""
+
+
+def card_tap(p, gd, n, unit, nav=None):
+    """What tapping a Bets to take card does (PC app and phone page): (its sheet, the card's attributes, the hint
+    under it). It opens the bet's sheet, which has a button to the game page (nav); with no sheet, the game page."""
+    sheet, sid = card_sheet(p, gd, n, unit, open_js=nav)
+    if sheet is not None:
+        return sheet, {"onclick": f"bmSheet('{sid}', event)", "tabindex": "0", "data-tap": ""}, "Tap for the full breakdown ›"
+    if nav:
+        return None, {"onclick": nav, "tabindex": "0", "data-tap": ""}, "Open game page ›"
+    return None, {}, ""
+
+
+def list_sheets(items, unit, nav_for):
+    """The app's game list keeps each game's bet sheet (id 'bs-l-...') so tapping a card's bet line opens it
+    without opening the game. nav_for(i, d): the sheet's button to the game page."""
+    out = []
+    for i, d in items:
+        try:
+            out.append(game_sheet(d, sheet_id("l", engine.game_id(d)), unit, open_js=nav_for(i, d)))
+        except Exception:
+            pass
+    return [t for t in out if t is not None]
+
+
+def ph_data(games) -> dict:
+    """{game id: {player: his season (props.attach_history) plus his injury-report status}} for each NFL game,
+    read by the prop sheets (theme.PAGE_JS bmHist)."""
+    out = {}
+    for d in games:
+        if d.get("sport") != "nfl" or not d.get("phist"):
+            continue
+        inj = {}
+        for t in (d["home"], d["away"]):
+            for x in (d.get("injuries") or {}).get(t) or []:
+                inj[PR.norm(x.get("player"))] = x
+        g = {}
+        for nm, h in d["phist"].items():
+            i = inj.get(PR.norm(nm)) or {}
+            g[nm] = {**h, "inj": i.get("status") or "",
+                     "snap": round(float(i["snap_share"]) * 100) if i.get("snap_share") is not None else None}
+        out[engine.game_id(d)] = g
+    return out
+
+
+def ph_script(games):
+    """The prop sheets' player data as one JSON script (id bmph), or None when no game has any."""
+    data = ph_data(games)
+    if not data:
+        return None
+    return ui.tags.script(ui.HTML(json.dumps(data, separators=(",", ":")).replace("</", "<\\/")),
+                          type="application/json", id="bmph")
 
 
 def _final_scores(d):
@@ -957,9 +1299,15 @@ def verdict_soccer(d, hn, an):
 
 
 def weather_line(d):
+    t = weather_text(d)
+    return ui.div(t, class_="sub") if t else None
+
+
+def weather_text(d) -> str:
+    """The NFL game's weather sentence ('' when there's no forecast)."""
     w = d.get("weather")
     if not w:
-        return None
+        return ""
     roof = w.get("roof") or ""
     if roof in ("dome", "closed"):
         txt = "Indoors (roof closed): no weather effect."
@@ -989,14 +1337,19 @@ def weather_line(d):
     if not counted and abs(d.get("tau_wx") or 0.0) >= 0.5 and d.get("wx_hours") and not _kicked(d):
         txt += (f" The forecast's rain and wind ({d['tau_wx']:+.1f} pts on the total) count from "
                 f"{d['wx_hours']:.0f} h before kickoff, when forecasts have held up; further out they haven't.")
-    return ui.div(txt, class_="sub")
+    return txt
 
 
 def lineup_line(d, hn, an):
-    """Soccer: what the player-rating lineup model did to each side's expected goals."""
+    t = lineup_text(d, hn, an)
+    return ui.div(t, class_="sub") if t else None
+
+
+def lineup_text(d, hn, an) -> str:
+    """Soccer: what the player-rating lineup model did to each side's expected goals ('' without lineups)."""
     info = d.get("lineup_adj")
     if not info:
-        return None
+        return ""
     mh, ma = d.get("mult", (1.0, 1.0))
     kind = "confirmed" if info.get("type") == "confirmed" else "predicted"
     fx = lambda m: f"{(m - 1):+.0%}" if abs(m - 1) >= 0.005 else "no change"
@@ -1005,7 +1358,7 @@ def lineup_line(d, hn, an):
         miss = info.get(side, {}).get("missing") or []
         if miss:
             parts.append(f"{nm} without regulars: " + ", ".join(n for n, _ in miss[:4]) + ".")
-    return ui.div(" ".join(parts), class_="sub")
+    return " ".join(parts)
 
 
 def nfl_detail(d, unit):
@@ -1197,7 +1550,15 @@ def props_board(d):
                                    **{"data-team": t}) for t, side in sides], class_="chips ptabs")
     tables = [ui.div(team_table([x for x in lines if x["team"] == t]), class_="pteam",
                      style=None if t == first else "display:none", **{"data-team": t}) for t, _ in sides]
-    return ui.div(ui.h6("Player props"), tabs, *tables, _board_note(n), class_="sect pboard")
+    return ui.div(ui.h6("Player props"), ui.div("Tap a line for his season against it.", class_="phint"), tabs,
+                  *tables, _board_note(n), class_="sect pboard",
+                  **{"data-g": engine.game_id(d), "data-gt": _game_txt(d)})
+
+
+def _bp(x, side) -> dict:
+    """A tappable prop line's attributes: bmProp opens its sheet (his season against this line)."""
+    return {"data-bp": "", "tabindex": "0", "data-p": x["player"], "data-s": x["stat"],
+            "data-l": f"{float(x['line']):g}", "data-side": "UNDER" if side == "UNDER" else "OVER"}
 
 
 def _board_note(n: str):
@@ -1242,7 +1603,7 @@ def _board_row(x, bets, checks, first: bool = False):
         ui.tags.td(ui.span(s["side"], class_="kchip lean"), ui.tags.b(f" {s['chance']:.0%} "), tag,
                    ui.tags.small(f"fair {amer(1 / max(s['chance'], 1e-9))} · {sims}"),
                    ui.tags.small((ex + (f" · value {O.spct(s['value'])}" if s["value"] is not None else ""))
-                                 if ex else "no exchange price")))
+                                 if ex else "no exchange price")), **_bp(x, s["side"]))
 
 
 def sim_picks_block(games):
@@ -1275,7 +1636,8 @@ def sim_picks_block(games):
         body.append(ui.tags.tr(ui.tags.td(f"{d['away']} @ {d['home']}", ui.tags.small(when(d))),
                                ui.tags.td(ui.span("SIM PICK", class_="kchip lean"), " ", ui.tags.b(what),
                                           ui.tags.small(f"sim {s['chance']:.0%} · {exs}")),
-                               ui.tags.td(amer(s["dk"]), ui.tags.small(f"value {O.spct(v)}"))))
+                               ui.tags.td(amer(s["dk"]), ui.tags.small(f"value {O.spct(v)}")),
+                               **_bp(x, s["side"]), **{"data-g": engine.game_id(d), "data-gt": _game_txt(d)}))
     return ui.div(ui.h6("Sim picks: player props the simulation and the exchanges both like"), ui.tags.table(
         ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Game", "Pick", "DraftKings")])),
         ui.tags.tbody(*body), class_="bk"),
@@ -1349,7 +1711,8 @@ def price_checks_block(games):
         return None
     body = [ui.tags.tr(ui.tags.td(f"{d['away']} @ {d['home']}", ui.tags.small(when(d))),
                        ui.tags.td(ui.tags.b(PR.describe(x)), ui.tags.small(x.get("team") or "")),
-                       ui.tags.td(ui.tags.b(f"{amer(need)} or better"), ui.tags.small(_k_txt(x))))
+                       ui.tags.td(ui.tags.b(f"{amer(need)} or better"), ui.tags.small(_k_txt(x))),
+                       **_bp(x, x.get("side")), **{"data-g": engine.game_id(d), "data-gt": _game_txt(d)})
             for need, d, x in rows[:12]]
     return ui.div(ui.h6("Price checks: player props to check in the DraftKings app"), ui.tags.table(
         ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Game", "Prop", "Bet it at")])),
@@ -1360,11 +1723,13 @@ def _checks_section(d):
     rows = [ui.tags.tr(ui.tags.td(ui.tags.b(PR.describe(x)), ui.tags.small(x.get("team") or "")),
                        ui.tags.td(f"line {x['line']:g}", ui.tags.small("price not seen")),
                        ui.tags.td(_k_txt(x), ui.tags.small(f"fair {amer(1 / x['p_mkt'])}" if x["p_mkt"] > 0 else "")),
-                       ui.tags.td(ui.tags.b(f"{amer(x['need'])} or better")))
+                       ui.tags.td(ui.tags.b(f"{amer(x['need'])} or better")), **_bp(x, x.get("side")))
             for x in d.get("prop_checks") or []]
-    return ui.div(ui.h6("Player props: price checks"), ui.tags.table(
+    return ui.div(ui.h6("Player props: price checks"), ui.div("Tap a line for his season against it.", class_="phint"),
+                  ui.tags.table(
         ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "DraftKings", "Exchanges", "Bet it at")])),
-        ui.tags.tbody(*rows), class_="bk"), ui.div(CHECKS_NOTE, class_="note"), class_="sect")
+        ui.tags.tbody(*rows), class_="bk"), ui.div(CHECKS_NOTE, class_="note"), class_="sect",
+        **{"data-g": engine.game_id(d), "data-gt": _game_txt(d)})
 
 
 def props_section(d):
@@ -1393,8 +1758,9 @@ def props_section(d):
             ui.tags.td(k_txt, ui.tags.small((f"fair {amer(1 / adj)}" if adj > 0 else "")
                                             + (f" · Poly {x['p_poly']:.0%}" if x.get("p_poly") is not None else "")
                                             + (f" · sim {x['p_sim']:.0%}" if x.get("p_sim") is not None else ""))),
-            ui.tags.td(ev_span(x["edge_mkt"]))))
-    return ui.div(ui.h6("Player props: DraftKings and Polymarket vs the exchanges"), ui.tags.table(
+            ui.tags.td(ev_span(x["edge_mkt"])), **_bp(x, x.get("side"))))
+    return ui.div(ui.h6("Player props: DraftKings and Polymarket vs the exchanges"),
+                  ui.div("Tap a line for his season against it.", class_="phint"), ui.tags.table(
         ui.tags.thead(ui.tags.tr(*[ui.tags.th(h) for h in ("Prop", "Price", "Exchanges", "Edge")])),
         ui.tags.tbody(*rows), class_="bk"),
         ui.div(f"The best {len(rows)} of {d.get('props_n', len(ps))} prop prices on this game (DraftKings, and Polymarket "
@@ -1406,7 +1772,8 @@ def props_section(d):
                "Polymarket prices it."
                + ("" if pr["overs"] else " Overs (milestones and anytime TDs too) are paused: the tracked prop overs "
                   "went 6-19 even though they beat the exchanges' closing price, while unders went 55-51. Their "
-                  "prices are still logged, so they keep being measured."), class_="note"), class_="sect")
+                  "prices are still logged, so they keep being measured."), class_="note"), class_="sect",
+        **{"data-g": engine.game_id(d), "data-gt": _game_txt(d)})
 
 
 def soccer_detail(d, unit):
@@ -1722,7 +2089,8 @@ app_ui = ui.page_navbar(
     window_title=T.APP_NAME,
     navbar_options=ui.navbar_options(underline=False),
     header=ui.TagList(ui.head_content(ui.HTML(T.FONTS), ui.tags.script(ui.HTML(T.PAGE_JS))),
-                      ui.tags.style(ui.HTML(T.CSS)), ui.tags.script(ui.HTML(AUTO_UPDATE_JS))),
+                      ui.tags.style(ui.HTML(T.CSS)), ui.tags.script(ui.HTML(AUTO_UPDATE_JS)),
+                      ui.output_ui("ph_json")),  # the prop sheets' player data: above the tabs, so always drawn
     fillable=False,
 )
 
@@ -1940,7 +2308,13 @@ def server(input, output, session):
                 out.append(ui.div(f"{GROUP_TITLE[g]} · {n[g]}", class_="daygroup"))
                 last = g
             out.append(game_card(i, d, i == cur))
-        return ui.div(*out)
+        unit = slate.user_config().get("unit", 10)  # each card's bet line opens its sheet (kept here, list_sheets)
+        return ui.div(*out, *list_sheets(items, unit, lambda i, d: f"bmActive({i}); " + click("pick_game", str(i)) + OPEN))
+
+    @render.ui
+    def ph_json():  # each NFL player's season for the prop sheets (theme.PAGE_JS reads it when a sheet opens)
+        r = result()
+        return ph_script(r.games) if r is not None else None
 
     @render.ui
     def game_detail():
@@ -1980,7 +2354,7 @@ def server(input, output, session):
                                  class_="empty"), bets_head(recs, unit), checks, every)
         cards = []
         tracked = engine.tracked_at(r)
-        for p in recs:
+        for n_, p in enumerate(recs):
             is_new = engine._key(p) in r.new_ids
             ttxt = "" if is_new else tracked_note(p, tracked.get(engine._key(p)))
             match = f"{p['away']} @ {p['home']}" if p["sport"] == "nfl" else f"{p['home']} v {p['away']}"
@@ -1990,6 +2364,8 @@ def server(input, output, session):
             prop = p["market"] == "PROP"
             wtxt = PR.why(p) if prop else (why_text(gd, p, "rec") if gd else "")
             src = "exchanges" if prop else "model"
+            sheet, tap, hint = card_tap(p, gd, n_, unit, (f"bmActive({gidx[gid]}); " if gid in gidx else "")
+                                        + click("goto_game", gid) + OPEN)
             cards.append(ui.div(
                 ui.div(ui.span(f"{COMP_NAMES.get(p['comp'], p['comp'])} - {pd.Timestamp(p['game_date']):%a %d %b}"),
                        " ", ui.span("PLAYER PROP", class_="badge-old") if prop else None,
@@ -2004,10 +2380,9 @@ def server(input, output, session):
                 ui.div(f"{units:g}u  -  ${units * unit:,.2f}", class_="stake"),
                 ui.div(ui.tags.b("Why: "), wtxt, class_="why") if wtxt else None,
                 ui.div(ui.HTML(f"Edge <b>{O.spct(p['edge'])}</b> - {src} {p['model_prob']:.1%} vs price {1 / p['odds']:.1%}"
-                               f"<br>Fair price {amer(1 / p['model_prob'])}; only bet at {amer(p['odds'])} or better"
-                               f"<br><u>Open game page</u>"), class_="note"),
-                class_=f"bm-card {p['sport']}",
-                onclick=(f"bmActive({gidx[gid]}); " if gid in gidx else "") + click("goto_game", gid) + OPEN))
+                               f"<br>Fair price {amer(1 / p['model_prob'])}; only bet at {amer(p['odds'])} or better"),
+                       ui.tags.br() if hint else None, ui.span(hint, class_="tapmore") if hint else None, class_="note"),
+                sheet, class_=f"bm-card {p['sport']}", **tap))
         return ui.div(bets_head(recs, unit), ui.div(*cards, class_="bm-cards"), checks, every)
 
     @render.ui

@@ -44,6 +44,26 @@ database, and grades them against final scores and the sharp closing line.
 - **Testing changes safely.** `python -m betmodel app --no-publish --port 8775` runs a second copy that
   never uploads the phone page.
 
+### Tap a bet for its breakdown
+
+Tapping a bet opens a sheet with the numbers behind it. It's a bottom sheet on a phone and a centred box on the
+PC. You can tap a game card's bet line ("Why ›"), the "Full breakdown" button on a game page, a Bets to take
+card, a bet still open from an earlier run, or any player-prop line (props board, price checks, sim picks).
+
+- **Game bets:** the model's own chance, the market's (Kalshi and Polymarket, no vig), the blended chance used,
+  what the price needs to break even, and the edge. Then the "Why", each pick rule with a tick or a cross
+  (recommended and lean bets), the game in a few lines, the prices, and how that kind of bet (recommended,
+  lean, least-bad or stay-away, by sport) has done so far.
+- **Player props:** the same tiles against the exchanges and the simulation, plus his season against the
+  line. That means how often that side hit this season and in his last 5, his averages (this season, last 5,
+  last season), his usage (targets and target share, carries, or pass attempts), whether he's on the
+  injury report, a bar a game (green where the side hit, grey where it didn't, the line dashed), and the game
+  log as a table.
+- **Where it comes from:** each run stores every NFL board player's season from nflverse (`props.attach_history`,
+  `playersim.Projector.history`). The phone page carries it as one JSON block (`id="bmph"`, about 130 KB). The
+  sheets are drawn in the browser (`theme.PAGE_JS`: `bmSheet`, `bmProp`). A sheet is context, not a new rule:
+  nothing about which bets are recommended changed.
+
 ### Use it on your phone
 
 The app runs on your PC; your phone opens it in its browser. The PC has to be on and awake, with
