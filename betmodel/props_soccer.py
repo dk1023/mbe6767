@@ -17,10 +17,10 @@ DraftKings' prices against Kalshi's where Kalshi lists them, with a model's chan
               minutes), scaled to how many goals the model expects his team to score in this match. His team's
               simulated goals are then shared out at that rate: P(scores) = 1 - exp(-his expected goals).
 
-A goalscorer prop is RECOMMENDED by the same rules as an NFL prop (props.PROP_RULES), except the price can be as
-long as +500 (goalscorer prices are long by nature): DraftKings pays at least your minimum edge (soccer's) more
-than Kalshi's price, it still does at the worse side of Kalshi's quote, the edge isn't implausibly big, one per
-player and at most three a match.
+A goalscorer prop is RECOMMENDED by the same rules as an NFL prop (props.PROP_RULES): DraftKings pays at least
+your minimum edge (soccer's) more than Kalshi's price, it still does at the worse side of Kalshi's quote, the edge
+isn't implausibly big, the price is +200 or shorter, one per player and at most three a match. Since Dec 27 2026
+none is: every soccer prop bet is an over, and prop overs are paused (RULES["overs"]; README).
 
 Tested Nov 30 2026 on 10,187 settled Kalshi goalscorer markets (Oct 21 - Nov 30, FotMob data from before each
 match): the simulation ranks players better than a flat guess (Brier 0.080 vs 0.086 on anytime scorers) but runs
@@ -62,7 +62,11 @@ K_MORE = {"assist": {"EPL": "KXEPLAST", "UCL": "KXUCLAST"},    # '1+' ladders, l
 BET_STATS = ("goal", "assist", "soa")    # the ones an exchange prices, so the ones that can be bets
 STAT_WORDS = {"goal": "goalscorer", "assist": "assists", "soa": "score-or-assist", "shots": "shots",
               "sot": "shots-on-target"}
-RULES = {"min_odds": 1.40, "max_odds": 6.0, "min_prob_gap": 0.010, "max_edge": 0.15, "per_game": 3, "max_units": 1.0}
+# Tightened Dec 27 2026 with the NFL props' rules (props.PROP_RULES): every soccer prop bet is an over (to score,
+# an assist, score or assist) and they went 1-9 (goals 0-6 at about +255), so none is recommended while overs are
+# paused, and the longest price is +200 (it was +500). Their prices are still logged and graded on Results.
+RULES = {"min_odds": 1.40, "max_odds": 3.0, "min_prob_gap": 0.010, "max_edge": 0.15, "per_game": 3, "max_units": 1.0,
+         "overs": False}
 HALF_LIFE = 8.0      # matches
 PRIOR_90S = 3.0      # a player's xG per 90 is pulled toward his position's by this many full matches
 
@@ -421,14 +425,14 @@ def soccer_props(details: list, cfg: dict, resolve) -> tuple[list, list[str]]:
                         r["edge"] = r["kal"] * r["odds"] - 1
                         r["edge_lo"] = b * r["odds"] - 1
                 rows.append(r)
-        # the recommended ones: the NFL props' rules with soccer's minimum edge and prices up to +500; one per player
-        # (whatever the stat) and at most three a match
+        # the recommended ones: the NFL props' rules with soccer's minimum edge and prices up to +200; one per player
+        # (whatever the stat) and at most three a match. All of them are overs, so none while overs are paused.
         gd = pd.Timestamp(d["date"]).strftime("%Y-%m-%d")
         logged = have.get((gd, h, a), {})
         picked = set()
         for r in sorted([r for r in rows if r.get("edge") is not None], key=lambda r: -r["edge"]):
             p = r["kal"]
-            ok = (r["edge"] >= me and r["edge_lo"] > 0 and r["edge"] <= RULES["max_edge"]
+            ok = (RULES["overs"] and r["edge"] >= me and r["edge_lo"] > 0 and r["edge"] <= RULES["max_edge"]
                   and RULES["min_odds"] <= r["odds"] <= RULES["max_odds"] and p - 1 / r["odds"] >= RULES["min_prob_gap"])
             pn = norm(r["player"])
             sel = selection(r["player"], r["stat"], r["k"])

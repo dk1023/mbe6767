@@ -60,14 +60,44 @@ K_TEAMS = ["ARI", "ATL", "BAL", "BUF", "CAR", "CHI", "CIN", "CLE", "DAL", "DEN",
            "LV", "LAC", "LAR", "MIA", "MIN", "NE", "NO", "NYG", "NYJ", "PHI", "PIT", "SF", "SEA", "TB", "TEN", "WSH"]
 MAX_GAP = 0.04   # widest Kalshi bid/ask used (dollars on a $1 contract), as for game lines
 LOG_EDGE = -0.05  # price log: DraftKings prices within 5% of Kalshi's (the rest are DraftKings' margin, not news)
-# Rules a prop must pass to be RECOMMENDED (on top of the minimum edge; settings.json "prop_rules" overrides)
-PROP_RULES = {"min_odds": 1.40, "max_odds": 4.0, "min_prob_gap": 0.010, "max_edge": 0.15, "per_game": 3,
-              "max_units": 1.0, "skip_injured": True}
+# Rules a prop must pass to be RECOMMENDED (on top of the minimum edge; settings.json "prop_rules" overrides).
+# Tightened Dec 27 2026 after the Dec 23 audit (README, "Prop overs and longshots paused"): the tracked prop bets
+# beat the exchanges' close 103 times in 131 yet went 61-70, nearly all of it overs (6-19, while unders went
+# 55-51) and prices longer than +200 (0-14 with soccer's). So overs (milestones and anytime TDs included) aren't
+# recommended and the longest price is +200 (it was +300). Their prices are still logged, so they keep being
+# measured; {"prop_rules": {"overs": true}} in settings.json turns overs back on.
+PROP_RULES = {"min_odds": 1.40, "max_odds": 3.0, "min_prob_gap": 0.010, "max_edge": 0.15, "per_game": 3,
+              "max_units": 1.0, "skip_injured": True, "overs": False}
+OVERS_PAUSED = "overs are paused (OddSea's tracked prop overs went 6-19)"
 OK_STATUS = {"", "active", "probable"}  # injury-report statuses that still count as 'not on the report'
 
 
 def rules(cfg: dict) -> dict:
     return {**PROP_RULES, **((cfg or {}).get("prop_rules") or {})}
+
+
+def paused(p: dict, cfg: dict | None = None) -> str:
+    """Why a logged prop pick (a picks row) wouldn't be recommended under today's rules, '' if it would: an over
+    while overs are paused, or a price longer than the longest allowed. Picks logged before a rule changed are
+    still graded in the Pick tracker; this only stops the pages telling you to take them."""
+    if (p.get("market") or "") != "PROP":
+        return ""
+    if p.get("sport") == "soccer":
+        from . import props_soccer as PSO
+        r = PSO.RULES
+    else:
+        if cfg is None:
+            from . import slate
+            cfg = slate.user_config()
+        r = rules(cfg)
+    if split_selection(p.get("selection"))[2] == "OVER" and not r.get("overs", True):
+        return "prop overs are paused"
+    try:
+        if float(p.get("odds")) > float(r["max_odds"]) + 1e-9:
+            return f"longer than {O.to_american(r['max_odds'])}"
+    except (TypeError, ValueError):
+        pass
+    return ""
 
 
 def min_edge(cfg: dict) -> float:
@@ -444,7 +474,7 @@ def price_checks(lines: list[dict], ladders: dict, cfg: dict, inj: dict, pm: dic
         team = (lad or pl or {}).get("team")
         if r["skip_injured"] and (inj.get((o["team"], o["pn"])) or inj.get((team, o["pn"]))):
             continue
-        for side in ("OVER", "UNDER"):
+        for side in ("OVER", "UNDER") if r["overs"] else ("UNDER",):
             sk = _side(lad, o["k"], o["stat"], side, corrected)
             sp = _side(pl, o["k"], o["stat"], side, pm_corrected)
             if sk is None and sp is None:
@@ -916,6 +946,8 @@ def evaluate(offers: list[dict], ladders: dict, cfg: dict, inj: dict, pm: dict |
         gap = p - 1 / o["odds"]
         if x["edge_mkt"] < me:
             x["block"] = "below your minimum edge"
+        elif o["side"] == "OVER" and not r["overs"]:
+            x["block"] = OVERS_PAUSED
         elif split is not None and split > mx["max_split"] + 1e-9:
             x["block"] = (f"Kalshi ({sk[1]:.0%}) and Polymarket ({sp[1]:.0%}) disagree by {100 * split:.0f} points: "
                           "one of them is probably out of date")

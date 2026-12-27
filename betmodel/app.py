@@ -1211,7 +1211,8 @@ def _board_note(n: str):
                   "so a player can average more than the line and still finish under it in most games. Kalshi / Poly: "
                   "each exchange's chance for that same side; value is DraftKings' price at their combined chance (over "
                   "bias taken out). BET: the line also beats the exchanges' price by your minimum edge with every rule "
-                  "passing; those are the only props tracked. CHECK: no DraftKings price was seen, so that's the price "
+                  "passing; those are the only props tracked (unders only, +200 or shorter: overs are paused). CHECK: no "
+                  "DraftKings price was seen, so that's the price "
                   "to look for in the app. On this season's settled props the simulation was less accurate than Kalshi "
                   "(Brier 0.164 vs 0.151), so a sim pick on its own isn't a tested bet; it vetoes a bet when it gives "
                   "that side 5 to 15 points less than the exchanges.", class_="note")
@@ -1246,8 +1247,9 @@ def _board_row(x, bets, checks, first: bool = False):
 
 def sim_picks_block(games):
     """Bets to take: the simulation's picks that Kalshi agrees with and DraftKings prices at positive value (by
-    Kalshi's chance), best value first. Not tracked; the tracked props are the BET ones (cards above)."""
-    rows = []
+    Kalshi's chance), best value first. Not tracked; the tracked props are the BET ones (cards above). Only the
+    sides and prices the prop rules allow (no overs while they're paused, nothing longer than +200)."""
+    rows, pr = [], PR.rules(slate.user_config())
     for d in games:
         if d.get("sport") != "nfl" or _kicked(d):
             continue
@@ -1259,8 +1261,8 @@ def sim_picks_block(games):
             key = (x["player"], x["stat"], s["side"], round(float(x["line"]), 1))
             ex = PR.mixed(s["kal"], s.get("poly"))  # the exchanges' own chance for the side
             if s["dk"] and ex is not None and ex >= 0.5 and s["value"] is not None and s["value"] > 0 \
-                    and key not in bets:
-                rows.append((s["value"], d, x, s))
+                    and key not in bets and (s["side"] == "UNDER" or pr["overs"]) and s["dk"] <= pr["max_odds"] + 1e-9:
+                rows.append((s["value"], d, x, s))  # the prop rules' sides and prices (overs are paused)
     if not rows:
         return None
     rows.sort(key=lambda t: -t[0])
@@ -1280,8 +1282,9 @@ def sim_picks_block(games):
         ui.div("The simulation's side, where the exchanges (Kalshi, Polymarket) favour the same side and DraftKings' "
                "price is worth more than their chance says (value). These clear no minimum edge, so they're like leans: "
                "small stakes at most, "
-               "not tracked. A prop becomes a recommended bet (cards above) only when its value reaches your minimum "
-               "edge with every rule passing.", class_="note"), class_="sect panel")
+               "not tracked. Unders only while prop overs are paused. A prop becomes a recommended bet (cards above) "
+               "only when its value reaches your minimum edge with every rule passing.", class_="note"),
+        class_="sect panel")
 
 
 def _poss(name: str) -> str:
@@ -1375,7 +1378,7 @@ def props_section(d):
         return ui.div(ui.h6("Player props"), ui.div(
             "No player props to compare yet: DraftKings usually posts yards and receptions 2 to 4 days before kickoff, "
             "and Kalshi lists the same players about then.", class_="note"), class_="sect")
-    me = PR.min_edge(slate.user_config())
+    me, pr = PR.min_edge(slate.user_config()), PR.rules(slate.user_config())
     rows = []
     for x in ps[:12]:
         raw, adj = x.get("p_raw"), x["p_mkt"]
@@ -1397,9 +1400,13 @@ def props_section(d):
         ui.div(f"The best {len(rows)} of {d.get('props_n', len(ps))} prop prices on this game (DraftKings, and Polymarket "
                f"with its fee included) that Kalshi also prices. Most sit 5-10% below Kalshi: that's the margin. A prop is "
                f"recommended at +{me:.0%} or more, measured after taking out Kalshi's over bias (its overs have hit 1-3 "
-               "points less often than priced) and still positive at the worse side of its bid/ask, priced -250 to +300, "
-               "with the player not on the injury report; one per player, at most three a game. A DraftKings price must "
-               "also beat Polymarket's chance for it when Polymarket prices it.", class_="note"), class_="sect")
+               "points less often than priced) and still positive at the worse side of its bid/ask, priced "
+               f"{amer(pr['min_odds'])} to {amer(pr['max_odds'])}, with the player not on the injury report; one per "
+               "player, at most three a game. A DraftKings price must also beat Polymarket's chance for it when "
+               "Polymarket prices it."
+               + ("" if pr["overs"] else " Overs (milestones and anytime TDs too) are paused: the tracked prop overs "
+                  "went 6-19 even though they beat the exchanges' closing price, while unders went 55-51. Their "
+                  "prices are still logged, so they keep being measured."), class_="note"), class_="sect")
 
 
 def soccer_detail(d, unit):
@@ -1508,6 +1515,12 @@ def soccer_prop_chance(r):
     return r.get("p_mod")
 
 
+def _soccer_overs() -> bool:
+    """Whether soccer prop overs (every soccer prop bet) can be recommended (props_soccer.RULES)."""
+    from . import props_soccer as PSO
+    return bool(PSO.RULES.get("overs", True))
+
+
 def soccer_props_board(d):
     """Soccer player props, sportsbook style: a button per team and per prop (goals, assists, goal or assist, shots,
     shots on target). Each player's DraftKings prices (1+, 2+, ...) with the model's chance if he plays, and Kalshi's
@@ -1577,7 +1590,10 @@ def soccer_props_board(d):
         "players as if they start. The model above DraftKings is rare; Results tracks whether those win more than "
         "the price says. The model never makes a bet: BET means DraftKings beats Kalshi's price by your soccer "
         "minimum edge with every rule passing (tracked). Shots have no exchange price, so they're never bets; their "
-        "prices are logged to test the model against DraftKings (Results).", class_="note"),
+        "prices are logged to test the model against DraftKings (Results)."
+        + ("" if _soccer_overs() else " No soccer prop is a bet for now: they're all overs (to score, an assist), "
+           "and prop overs are paused after going 1-9 here and 6-19 in the NFL. Prices are still logged."),
+        class_="note"),
         class_="sect pboard", **{"data-team": t0, "data-stat": s0})
     # htmltools indents every tag on its own line; with thousands of price lines that's about half the board's
     # size. Between these tags the spaces show nothing (the chips and price lines are flex rows), so they go.

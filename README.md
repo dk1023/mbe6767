@@ -443,9 +443,11 @@ A prop is RECOMMENDED when DraftKings pays at least your minimum edge (NFL 3%; s
 must win after the bias is taken out; unders get no credit for it), and (`props.PROP_RULES`; override with
 a `"prop_rules"` entry in config.json):
 
+- it's an under: **overs are paused** (milestones like "60+ yards" and anytime TDs are overs too; see "Prop overs
+  and longshots paused" below; `"prop_rules": {"overs": true}` turns them back on);
 - it still has an edge at the worse side of Kalshi's bid/ask, and Kalshi's quote is 4 cents wide or less;
-- the price is between -250 and +300, and the edge is 15% or less (bigger than that on a prop is a stale or
-  mismatched price);
+- the price is between -250 and +200 (+300 until Dec 27 2026), and the edge is 15% or less (bigger than that on
+  a prop is a stale or mismatched price);
 - the player isn't on ESPN's injury report (a questionable player's prices move on news; a player who
   doesn't play is void at DraftKings);
 - one prop per player and at most three per game (props on one game move together), staked by Kelly at
@@ -455,6 +457,20 @@ a `"prop_rules"` entry in config.json):
   prop was 1u. On the 50 graded by then, this rule would have halved 9, all longer than +100, and all 9
   lost. 7 of the 9 had beaten the closing price, so that was mostly bad luck, but it's the kind of swing
   this rule is there to soften.)
+
+**Prop overs and longshots paused (Dec 27 2026).** An audit on Dec 23 (tracked bets Nov 22 - Dec 22) found the
+prop bets beating the exchanges' closing price 103 times in 131 (+6% on average) while going 61-70 (-$69.91).
+Nearly all of the loss was overs: NFL overs went 6-19 (-13.3 units at 1 unit each), unders 55-51 (-1.7 units).
+Props longer than +200 went 0-14 (NFL and soccer), and soccer's goal and assist props went 1-9. In the prop
+price log (weeks 12-15, 316 would-be bets between -250 and +300), the props OddSea recommended won 42% when the
+exchanges said 53.5%, while similar props it skipped came in near their price (49% against 50.5%). Taking the
+biggest gaps against thin Kalshi and Polymarket prop markets seems to catch their mistakes, which are still in
+the closing price, so for these props beating the close hasn't meant winning. Overs aren't recommended now, and
+the longest prop price is +200. Unders stay as before. Every price is still logged and graded, so the paused ones
+keep being measured. 131 bets is a small sample: a shortfall like this happens by luck about 1 time in 25.
+Prop bets logged before the change that break the new rules stay in the Pick tracker and are graded as usual,
+but their open rows say Paused instead of a price to take, and they're left out of "Still open from earlier
+runs" (`props.paused`).
 
 Most DraftKings props sit 5-10% below Kalshi's price (that's its margin on props), so expect only a few a
 week, mostly in the days before Sunday when both have posted. Each game page lists its best prop prices
@@ -524,8 +540,10 @@ often thin, so only tight quotes count). Like the NFL props, DraftKings' prices 
 
 **Bets come only from Kalshi's price**, as everywhere else. A goalscorer, assist or score-or-assist prop is
 recommended when DraftKings pays at least your soccer minimum edge more than Kalshi's price, still does at the worse
-side of Kalshi's quote, the edge isn't implausibly big, the price is between -250 and +500, one per player (whatever
-the prop) and at most three a match. They're tracked in the Pick tracker and graded from ESPN's lineups: goals and
+side of Kalshi's quote, the edge isn't implausibly big, the price is between -250 and +200 (+500 until Dec 27
+2026), one per player (whatever the prop) and at most three a match. **None is recommended for now:** every one of
+these is an over, they went 1-9, and prop overs are paused ("Prop overs and longshots paused", in the NFL props
+section; `RULES["overs"]` in props_soccer.py). Their prices are still logged. They're tracked in the Pick tracker and graded from ESPN's lineups: goals and
 assists in the 90 minutes and stoppage time (DraftKings' rule; extra time doesn't count), and a player who didn't
 take part is void. Kalshi's soccer prop markets are thin (a tight quote before kickoff on about 9% of its
 goalscorer markets), so these bets will be rare. Shots and shots on target have no exchange price, so they're

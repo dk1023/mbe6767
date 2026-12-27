@@ -125,7 +125,9 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
         "Only bets that cleared your edge are tracked here: a price at DraftKings, Kalshi or Polymarket (fee included) "
         f"that beats the sharp price - the exchanges' mid prices, no vig - by at least {edge_txt}, with no veto from "
         "the model, no longshots and tight exchange quotes. NFL player props count too: the prop's price against "
-        "Kalshi's and Polymarket's prices for the same player and number (their over bias taken out). Every run checks "
+        "Kalshi's and Polymarket's prices for the same player and number (their over bias taken out); since Dec 27 "
+        "2026 only unders priced +200 or shorter, as prop overs are paused (open ones logged before that say Paused "
+        "and are still graded). Every run checks "
         "every price (every 2 hours, more often in the 6 hours before kickoffs, and whenever the phone page refreshes "
         "itself), so new ones appear here and under Bets to take as soon as they're found. Expect only a few a week: "
         "the books' margin is built into their prices.",
@@ -134,6 +136,8 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
     gi = _game_index(games)
     recs = d.sort_values("id", ascending=False).to_dict("records") if len(d) else []
     open_rows, done_rows = [], []
+    from . import props as PR, slate
+    cfg = slate.user_config()
     def cell(label, *content):  # data-label: on a phone each row becomes a card with labelled lines
         return tags.td(tags.span(*content, class_="cv"), **{"data-label": label})
 
@@ -145,9 +149,10 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
         game = cell("Game", _match(x), tags.small(COMP_NAMES.get(x["comp"], x["comp"] or "")))
         if x["status"] == "open":
             fair = _amer(1 / x["model_prob"]) if pd.notna(x.get("model_prob")) and x["model_prob"] else "-"
-            open_rows.append(tags.tr(cell("When", _state(x, gi)), game, bet, stake,
-                                     cell("Take it at", f"{_amer(x['odds'])} or better", tags.small(f"fair price {fair}")),
-                                     class_="rrow"))
+            why = PR.paused(x, cfg)  # logged before the Dec 27 prop rules: graded, but no longer one to take
+            take = (cell("Take it at", "Paused", tags.small(f"{why}: don't add it · still graded")) if why else
+                    cell("Take it at", f"{_amer(x['odds'])} or better", tags.small(f"fair price {fair}")))
+            open_rows.append(tags.tr(cell("When", _state(x, gi)), game, bet, stake, take, class_="rrow"))
         else:
             c, src = _clv_src(x)
             res = {"won": "HIT", "lost": "MISS", "push": "PUSH", "void": "VOID"}.get(x["status"], x["status"])
