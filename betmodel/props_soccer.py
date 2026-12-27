@@ -324,6 +324,29 @@ def selection(player: str, stat: str, k: int) -> str:
     return f"{player}|{stat}|OVER|{'any' if k == 1 else 'ms'}"
 
 
+def player_seasons(rows: list, model, before) -> dict:
+    """The prop sheets' player seasons for one match's board: {player: soccer_stats.Model.history plus his team,
+    ESPN's lineup role ('start' / 'bench' / 'out' once it's out, else None) and the minutes the model expects him
+    to play (xmin)}. Players without an ESPN id or any matches are left out. Never breaks a run."""
+    out, seen, xmin = {}, set(), {}
+    for r in rows:
+        nm, aid = r.get("player"), r.get("aid")
+        if nm and r.get("mins_mod") is not None:
+            xmin.setdefault(nm, round(float(r["mins_mod"])))
+        if not nm or aid is None or nm in seen:
+            continue
+        seen.add(nm)
+        try:
+            h = model.history(aid, before)
+        except Exception:
+            h = {}
+        if h:
+            out[nm] = {**h, "team": r.get("team"), "role": r.get("role")}
+    for nm, h in out.items():
+        h["xmin"] = xmin.get(nm)
+    return out
+
+
 def soccer_props(details: list, cfg: dict, resolve) -> tuple[list, list[str]]:
     """Soccer player props on this run's matches: each match's board (d['sprops']: every DraftKings price with the
     model's chance and Kalshi's where it lists the prop), the recommended ones (goalscorers, assists and score or
@@ -452,6 +475,13 @@ def soccer_props(details: list, cfg: dict, resolve) -> tuple[list, list[str]]:
         d["sprops"] = sorted(rows, key=lambda r: (r["team"] != h, STAT_ORDER.get(r["stat"], 9),
                                                   -((r["p_sim"] if r["stat"] == "goal" and r["p_sim"] is not None
                                                      else r.get("p_mod")) or 0), r["player"], r["k"]))
+        if model is not None:  # the prop sheets' player seasons (a board line: his matches against it)
+            try:
+                ph = player_seasons(rows, model, ko if ko is not None and not pd.isna(ko) else pd.Timestamp(d["date"]))
+                if ph:
+                    d["phist"] = ph
+            except Exception as e:
+                print(f"  ! soccer player seasons for {a} @ {h}: {e}")
         log += [{"comp": d["comp"], "game_date": gd, "home": h, "away": a, "kickoff": r["kickoff"], "espn_id": eid,
                  "team": r["team"], "team_id": ids["home" if r["team"] == h else "away"], "player": r["player"],
                  "athlete_id": r.get("aid"), "stat": r["stat"], "k": r["k"], "odds": r["odds"], "p_model": r.get("p_mod"),

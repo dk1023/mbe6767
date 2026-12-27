@@ -389,6 +389,7 @@ class Model:
         out["apps10"] = l10.groupby("athlete_id").size()
         out["apps"] = P.groupby("athlete_id").size()
         self.p = out
+        self.P, self._ix = P, None  # every appearance, for the prop sheets' seasons (history)
         T = T.sort_values("date").reset_index(drop=True)
         for c in ("shots", "opp_shots"):
             T[c] = pd.to_numeric(T[c], errors="coerce")
@@ -464,6 +465,35 @@ class Model:
         ps = (float(r["starts10"]) + 1) / (float(r["apps10"]) + 2)
         (p1, l1), (p0, l0) = at(True), at(False)
         return ps * p1 + (1 - ps) * p0, ps * l1 + (1 - ps) * l0, ps * sm + (1 - ps) * bm
+
+    # -------------------------------------------------------------------------------- a prop sheet's season
+    HIST_SRC = (("min", "minutes"), ("st", "started"), ("goal", "goals"), ("assist", "assists"), ("shots", "shots"),
+                ("sot", "sot"))  # (the sheet's column, the history's): the sheet's names are DraftKings' stats
+
+    def history(self, aid, before, last: int = 20) -> dict:
+        """A prop sheet's view of his season: his matches this season (from July 1) before the day of `before`, so
+        never the match itself, newest last, up to `last`, in every competition the history has: [date, opponent,
+        minutes, started, goals, assists, shots, shots on target]. Also last season's averages a match and his
+        position group. {} when he has no matches this season or last."""
+        if self._ix is None:
+            self._ix = self.P.groupby("athlete_id").indices
+        ix = self._ix.get(str(aid))
+        if ix is None or not len(ix):
+            return {}
+        g = self.P.iloc[ix]
+        b = pd.Timestamp(before)
+        y = b.year if b.month >= 7 else b.year - 1
+        start, day = f"{y}-07-01", str(b)[:10]
+        cur = g[(g["date"] >= start) & (g["date"] < day)].tail(last)
+        prev = g[(g["date"] >= f"{y - 1}-07-01") & (g["date"] < start)]
+        if cur.empty and prev.empty:
+            return {}
+        rows = [[str(r["date"])[:10], str(self.t_name.get(str(r["opp_id"]), "") or "")]
+                + [int(round(float(r[s]))) for _, s in self.HIST_SRC] for r in cur.to_dict("records")]
+        ly = {c: round(float(prev[s].mean()), 2) for c, s in self.HIST_SRC} if len(prev) else {}
+        grp = self.p.at[str(aid), "grp"] if str(aid) in self.p.index else None
+        return {"sport": "soccer", "pos": grp if isinstance(grp, str) else "", "season": int(y),
+                "cols": [c for c, _ in self.HIST_SRC], "rows": rows, "ly": ly, "ly_n": int(len(prev))}
 
 
 def lineup(comp: str, espn_id) -> dict | None:

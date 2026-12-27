@@ -339,24 +339,42 @@ def _carry_started(details: list, prev, hours: float = CARRY_H) -> int:
 
 
 def _player_seasons(details: list, sw) -> int:
-    """The prop sheets' player seasons (d['phist']) for the NFL week sw = (season, week). Games that have none get
-    one: a game carried over from kickoff keeps its pre-kickoff record, and records priced before the seasons were
-    saved have none. Then every game's seasons stop before the week itself, so a game that has been played (and
-    posted) never shows in its own players' seasons. Returns how many players were filled in."""
-    if not sw:
-        return 0
+    """The prop sheets' player seasons (d['phist']). Games that have none get one: a game carried over from kickoff
+    keeps its pre-kickoff record, and records priced before the seasons were saved have none. Then every game's
+    seasons stop before the game itself, so a game that has been played (and posted) never shows in its own
+    players' seasons: NFL games by the week sw = (season, week), soccer matches by the match day. Returns how many
+    players were filled in."""
     n = 0
-    miss = {(d["home"], d["away"]): d for d in details if d.get("sport") == "nfl" and not d.get("phist")
-            and (d.get("sim_lines") or d.get("props") or d.get("prop_checks"))}
-    if miss:
-        from . import props
-        n = props.attach_history(miss, props.projector()[0])
-    season, wk = int(sw[0]), int(sw[1])
+    if sw:
+        miss = {(d["home"], d["away"]): d for d in details if d.get("sport") == "nfl" and not d.get("phist")
+                and (d.get("sim_lines") or d.get("props") or d.get("prop_checks"))}
+        if miss:
+            from . import props
+            n += props.attach_history(miss, props.projector()[0])
+        season, wk = int(sw[0]), int(sw[1])
+        for d in details:
+            if d.get("sport") == "nfl":
+                for h in (d.get("phist") or {}).values():
+                    if h.get("season") == season and h.get("rows"):
+                        h["rows"] = [r for r in h["rows"] if int(r[0]) < wk]
+    soc = [d for d in details if d.get("sport") == "soccer" and d.get("sprops") and not d.get("phist")]
+    if soc:
+        try:
+            from . import props_soccer as PSO, soccer_stats as SS
+            m = SS.Model()
+            for d in soc:
+                ph = PSO.player_seasons(d["sprops"], m, _ko_utc(d) or pd.Timestamp(d["date"]))
+                if ph:
+                    d["phist"] = ph
+                    n += len(ph)
+        except Exception as e:
+            print(f"  ! soccer player seasons: {e}")
     for d in details:
-        if d.get("sport") == "nfl":
-            for h in (d.get("phist") or {}).values():
-                if h.get("season") == season and h.get("rows"):
-                    h["rows"] = [r for r in h["rows"] if int(r[0]) < wk]
+        if d.get("sport") == "soccer" and d.get("phist"):
+            day = str(_ko_utc(d) or pd.Timestamp(d["date"]))[:10]
+            for h in d["phist"].values():
+                if h.get("rows"):
+                    h["rows"] = [r for r in h["rows"] if str(r[0]) < day]
     return n
 
 

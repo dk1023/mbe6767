@@ -78,9 +78,28 @@ PAGE_JS = """
   var bsLast = null, PH = {t: null, d: {}}, NS = 'http://www.w3.org/2000/svg';
   var STAT = {pass_yds: 'passing yards', pass_att: 'pass attempts', pass_cmp: 'completions', pass_tds: 'passing TDs',
     pass_int: 'interceptions', rush_yds: 'rushing yards', rush_att: 'carries', rec: 'receptions',
-    rec_yds: 'receiving yards', rr_yds: 'rushing + receiving yards', td: 'touchdowns', tgt: 'targets'};
+    rec_yds: 'receiving yards', rr_yds: 'rushing + receiving yards', td: 'touchdowns', tgt: 'targets',
+    goal: 'goals', assist: 'assists', soa: 'goals + assists', shots: 'shots', sot: 'shots on target', min: 'minutes'};
   var SHORT = {pass_yds: 'Pass yds', pass_att: 'Att', pass_cmp: 'Cmp', pass_tds: 'Pass TD', pass_int: 'INT',
-    rush_yds: 'Rush yds', rush_att: 'Car', rec: 'Rec', rec_yds: 'Rec yds', rr_yds: 'Rush+rec', td: 'TD', tgt: 'Tgt'};
+    rush_yds: 'Rush yds', rush_att: 'Car', rec: 'Rec', rec_yds: 'Rec yds', rr_yds: 'Rush+rec', td: 'TD', tgt: 'Tgt',
+    goal: 'G', assist: 'A', soa: 'G+A', shots: 'Sh', sot: 'SoT', min: 'Min'};
+  // soccer (props_soccer.player_seasons): position groups, the columns a match log shows for each stat, dates
+  var POS_S = {FWD: 'Forward', AM: 'Attacking midfielder', MID: 'Midfielder', DEF: 'Defender', GK: 'Goalkeeper'};
+  var SOC_COLS = {goal: ['goal', 'shots', 'min'], assist: ['assist', 'goal', 'min'], soa: ['soa', 'goal', 'assist', 'min'],
+    shots: ['shots', 'sot', 'min'], sot: ['sot', 'shots', 'min']};
+  var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function day(x, short) {  // '2026-12-20' -> 'Dec 20' (short: '12/20')
+    var d = /^[0-9]{4}-([0-9][0-9])-([0-9][0-9])/.exec(String(x));  // (no backslashes: this is a Python string)
+    if (!d) return String(x);
+    var mo = parseInt(d[1], 10), dd = parseInt(d[2], 10);
+    return short ? mo + '/' + dd : MON[mo - 1] + ' ' + dd;
+  }
+  // a soccer milestone (k+) in words: [the bet, its hit, its miss]
+  function socWords(s, k) {
+    if (s === 'goal' && k === 1) return ['to score', 'Scored', 'No goal'];
+    if (s === 'soa' && k === 1) return ['to score or assist', 'Goal or assist', 'Neither'];
+    return [k + '+ ' + (STAT[s] || s), k + '+ ' + (STAT[s] || s), 'Under ' + k];
+  }
   function mk(tag, cls, txt) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -142,29 +161,36 @@ PAGE_JS = """
     if (bsLast && bsLast.focus && document.contains(bsLast)) { try { bsLast.focus({preventScroll: true}); } catch (e) {} }
     bsLast = null;
   };
-  // a props-board line, price check or sim pick: its cells as the table shows them, then his season
-  window.bmProp = function (row) {
+  // a props-board line, price check or sim pick: its cells as the table shows them, then his season.
+  // o: what a soccer board row says instead of data attributes (bmSoc): data-p, data-s, data-l, data-side, k, ms
+  window.bmProp = function (row, o) {
+    o = o || {};
     var box = row.closest('[data-g]');
-    function at(k) { return row.getAttribute(k) || (box && box.getAttribute(k)) || ''; }
+    function at(k) { return o[k] != null ? String(o[k]) : row.getAttribute(k) || (box && box.getAttribute(k)) || ''; }
     var p = at('data-p'), s = at('data-s'), l = at('data-l'), side = at('data-side'), gt = at('data-gt');
-    var w = mk('div', 'bs-in'), head = mk('div', 'bs-head'), top = mk('div', 'bs-top'), rec = row.querySelector('.kchip.rec');
+    var w = mk('div', 'bs-in'), head = mk('div', 'bs-head'), top = mk('div', 'bs-top');
+    var rec = (o.ms || row).querySelector('.kchip.rec');
     top.appendChild(mk('span', 'kchip ' + (rec ? 'rec' : 'lean'), rec ? rec.textContent : 'PLAYER PROP'));
     if (gt) top.appendChild(mk('span', 'bs-game', gt));
     head.appendChild(top);
-    head.appendChild(mk('h5', 'bs-title', s === 'td' ? p + ' anytime TD' :
+    head.appendChild(mk('h5', 'bs-title', o.k ? p + ' ' + socWords(s, o.k)[0] : s === 'td' ? p + ' anytime TD' :
       p + ' ' + (side === 'UNDER' ? 'under ' : 'over ') + l + ' ' + (STAT[s] || s)));
     w.appendChild(head);
     var tbl = row.closest('table'), hs = tbl ? tbl.querySelectorAll('thead th') : [];
     var sec = mk('div', 'bs-sec'), dl = mk('dl', 'bs-dl');
-    sec.appendChild(mk('h6', null, 'This line'));
+    sec.appendChild(mk('h6', null, o.k ? 'His prices' : 'This line'));
+    if (o.ms) o.ms.classList.add('bs-on');  // the price tapped stands out in the sheet's copy
     row.querySelectorAll('td').forEach(function (td, i) {
       dl.appendChild(mk('dt', null, hs[i] ? hs[i].textContent : ''));
       var dd = mk('dd');
       td.childNodes.forEach(function (n) { dd.appendChild(n.cloneNode(true)); });
       dl.appendChild(dd);
     });
+    if (o.ms) o.ms.classList.remove('bs-on');
     sec.appendChild(dl); w.appendChild(sec);
-    if (row.closest('.pboard') && !rec)
+    if (o.k)
+      sec.appendChild(mk('p', 'note', "The model's chance is if he plays. Only prices tagged BET are bets."));
+    else if (row.closest('.pboard') && !rec)
       sec.appendChild(mk('p', 'note', "The sim pick is the side the simulation favours, not a bet: only lines tagged BET are."));
     var m = mk('div', 'bs-sec phist');
     [['data-g', at('data-g')], ['data-p', p], ['data-s', s], ['data-l', l], ['data-side', side]].forEach(function (a) {
@@ -174,14 +200,24 @@ PAGE_JS = """
     var f = document.createDocumentFragment(); f.appendChild(w);
     showSheet(f);
   };
+  // a soccer board row (one player's prices for one stat): his sheet against the price tapped, else his first.
+  // The player is the row's <b>, the stat its table's data-stat, the milestone the price's label ('2+'; else 1)
+  function bmSoc(tr, ms) {
+    var t = tr.closest('[data-stat]'), b = tr.querySelector('td b');
+    ms = ms || tr.querySelector('.ms');
+    var lab = ms && ms.querySelector('.k'), d = lab ? /^([0-9]+)[+]/.exec(lab.textContent) : null, k = d ? parseInt(d[1], 10) : 1;
+    window.bmProp(tr, {'data-p': b ? b.textContent : '', 'data-s': t ? t.getAttribute('data-stat') : 'goal',
+      'data-l': k - 0.5, 'data-side': 'OVER', k: k, ms: ms});
+  }
   function phData() {
     var s = document.getElementById('bmph'), t = s ? s.textContent : '';
     if (t !== PH.t) { PH.t = t; try { PH.d = t ? JSON.parse(t) : {}; } catch (e) { PH.d = {}; } }
     return PH.d;
   }
+  var SUMS = {rr_yds: ['rush_yds', 'rec_yds'], soa: ['goal', 'assist']};  // stats that add two columns
   function val(h, r, c) {
-    if (c === 'rr_yds') {
-      var a = val(h, r, 'rush_yds'), b = val(h, r, 'rec_yds');
+    if (SUMS[c]) {
+      var a = val(h, r, SUMS[c][0]), b = val(h, r, SUMS[c][1]);
       return a == null && b == null ? null : (a || 0) + (b || 0);
     }
     var i = h.cols.indexOf(c);
@@ -189,7 +225,10 @@ PAGE_JS = """
   }
   function lastSeason(h, c) {
     var y = h.ly || {};
-    if (c === 'rr_yds') return y.rush_yds == null && y.rec_yds == null ? null : (y.rush_yds || 0) + (y.rec_yds || 0);
+    if (SUMS[c]) {
+      var a = y[SUMS[c][0]], b = y[SUMS[c][1]];
+      return a == null && b == null ? null : (a || 0) + (b || 0);
+    }
     return y[c] == null ? null : y[c];
   }
   function mean(a) { return a.length ? a.reduce(function (x, y) { return x + y; }, 0) / a.length : null; }
@@ -198,66 +237,96 @@ PAGE_JS = """
     var p = Math.pow(10, Math.floor(Math.log(x) / Math.LN10)), r = x / p;
     return Math.max(1, (r <= 1 ? 1 : r <= 2 ? 2 : r <= 2.5 && p >= 10 ? 2.5 : r <= 5 ? 5 : 10) * p);
   }
-  // his season against the line: hit rate, averages, usage, injury status, a bar a game and the game log
+  // his season against the line: hit rate, averages, usage, injury status (soccer: starts, minutes and ESPN's
+  // lineup), a bar a game and the game log
   function hist(m) {
-    var gid = m.getAttribute('data-g'), p = m.getAttribute('data-p'), s = m.getAttribute('data-s');
+    var gid = m.getAttribute('data-g') || '', p = m.getAttribute('data-p'), s = m.getAttribute('data-s');
     var l = m.getAttribute('data-l'), line = parseFloat(l), under = m.getAttribute('data-side') === 'UNDER';
     var game = phData()[gid], h = (game || {})[p], name = STAT[s] || s, td = s === 'td';
+    var soc = gid.indexOf('soccer|') === 0, k = Math.round(line + 0.5), sw = soc ? socWords(s, k) : null;
+    var G = soc ? 'match' : 'game', Gs = soc ? 'matches' : 'games';
     m.textContent = '';
-    m.appendChild(mk('h6', null, 'His season against this line'));
+    m.appendChild(mk('h6', null, soc ? 'His matches this season' : 'His season against this line'));
     if (!game) { m.appendChild(mk('p', 'note', "This run didn't save the players' seasons for this game.")); return; }
-    if (!h || !h.rows || !h.rows.length) { m.appendChild(mk('p', 'note', 'No game log for him this season.')); return; }
+    if (!h || !h.rows || !h.rows.length) {
+      var ly0 = h ? lastSeason(h, s) : null;
+      m.appendChild(mk('p', 'note', (soc ? "No matches for him this season in ESPN's Premier League, La Liga, Serie A, " +
+        'Champions League and Europa League box scores.' : 'No game log for him this season.') +
+        (ly0 != null && h.ly_n ? ' Last season: ' + num(ly0) + ' ' + name + ' a ' + G + ' (' + h.ly_n + ' ' + Gs + ').' : '')));
+      return;
+    }
     var gs = [];
     h.rows.forEach(function (r) {
       var v = val(h, r, s);
       if (v != null) gs.push({wk: r[0], opp: r[1], v: v, r: r, hit: under ? v < line : v > line});
     });
-    if (!gs.length) { m.appendChild(mk('p', 'note', 'His game log has no ' + name + '.')); return; }
-    var n = gs.length, k = gs.filter(function (g) { return g.hit; }).length;
-    var l5 = gs.slice(-5), k5 = l5.filter(function (g) { return g.hit; }).length;
-    var what = td ? 'Scored' : (under ? 'Under ' : 'Over ') + l + ' ' + name;
+    if (!gs.length) { m.appendChild(mk('p', 'note', 'His ' + G + ' log has no ' + name + '.')); return; }
+    var n = gs.length, nh = gs.filter(function (g) { return g.hit; }).length;
+    var l5 = gs.slice(-5), nh5 = l5.filter(function (g) { return g.hit; }).length;
+    var what = soc ? sw[1] : td ? 'Scored' : (under ? 'Under ' : 'Over ') + l + ' ' + name;
     var sum = mk('p', 'ph-sum');
-    sum.appendChild(mk('b', null, what + ' in ' + k + ' of ' + n + ' games'));
-    sum.appendChild(document.createTextNode(' this season (' + Math.round(100 * k / n) + '%) · last ' + l5.length + ': ' +
-      k5 + ' of ' + l5.length));
+    sum.appendChild(mk('b', null, what + ' in ' + nh + ' of ' + n + ' ' + Gs));
+    sum.appendChild(document.createTextNode(' this season (' + Math.round(100 * nh / n) + '%) · last ' + l5.length + ': ' +
+      nh5 + ' of ' + l5.length));
     m.appendChild(sum);
-    var avg = ['Average ' + num(mean(gs.map(function (g) { return g.v; }))) + ' a game this season',
+    function col(c, a) { return a.map(function (g) { return val(h, g.r, c); }).filter(function (v) { return v != null; }); }
+    function tot(a) { return a.reduce(function (x, y) { return x + y; }, 0); }
+    var avg = ['Average ' + num(mean(gs.map(function (g) { return g.v; }))) + ' a ' + G + ' this season',
       num(mean(l5.map(function (g) { return g.v; }))) + ' in his last ' + l5.length];
+    var mins = soc ? tot(col('min', gs)) : 0;
+    if (mins > 0) avg.push(num(90 * tot(gs.map(function (g) { return g.v; })) / mins) + ' per 90 minutes');
     var ly = lastSeason(h, s);
-    if (ly != null && h.ly_n) avg.push(num(ly) + ' last season (' + h.ly_n + ' games)');
+    if (ly != null && h.ly_n) avg.push(num(ly) + ' last season (' + h.ly_n + ' ' + Gs + ')');
     m.appendChild(mk('p', 'ph-line', avg.join(' · ')));
-    var pos = {FB: 'RB', HB: 'RB'}[h.pos] || h.pos, use = [];
+    var pos = soc ? '' : {FB: 'RB', HB: 'RB'}[h.pos] || h.pos, use = [], who = mk('p', 'ph-line');
     function u(c, lab, pc) {
-      var a = gs.map(function (g) { return val(h, g.r, c); }).filter(function (v) { return v != null; }), b = a.slice(-5);
+      var a = col(c, gs), b = a.slice(-5);
       if (a.length) use.push(lab + ' ' + num(mean(a)) + (pc ? '%' : ' a game') + ' (last ' + b.length + ': ' +
         num(mean(b)) + (pc ? '%' : '') + ')');
     }
-    if (pos === 'QB') { u('pass_att', 'Pass attempts'); u('rush_att', 'carries'); }
-    else if (pos === 'RB') { u('rush_att', 'Carries'); u('tgt', 'targets'); }
-    else { u('tgt', 'Targets'); u('tshare', 'target share', true); }
-    var who = mk('p', 'ph-line');
-    who.appendChild(document.createTextNode([pos, h.team].filter(Boolean).join(' · ') + ' · '));
-    var ok = !h.inj || /^(active|probable)$/i.test(h.inj);
-    who.appendChild(ok ? document.createTextNode('not on the injury report') :
-      mk('span', 'ph-inj', h.inj + ' on the injury report' + (h.snap != null ? ' · ' + h.snap + '% of snaps' : '')));
-    if (use.length) who.appendChild(document.createTextNode(' · ' + use.join(' · ')));
+    if (soc) {
+      var bits = [POS_S[h.pos] || h.pos, h.team].filter(Boolean);
+      var st = h.role === 'start' ? 'in the starting lineup (ESPN)' : h.role === 'bench' ? 'on the bench (ESPN lineup)' :
+        h.role === 'out' ? 'not in the squad (ESPN lineup)' :
+        h.xmin != null ? 'expected to play about ' + h.xmin + ' minutes (lineups not out yet)' : '';
+      who.appendChild(document.createTextNode(bits.join(' · ') + (bits.length && st ? ' · ' : '')));
+      if (st) who.appendChild(h.role === 'out' ? mk('span', 'ph-inj', st) : document.createTextNode(st));
+      var mn = col('min', gs), mn5 = col('min', l5), ns = col('st', gs).filter(function (v) { return v === 1; }).length;
+      who.appendChild(document.createTextNode(' · started ' + ns + ' of ' + n + ' · ' + num(mean(mn)) +
+        ' minutes a match (last ' + mn5.length + ': ' + num(mean(mn5)) + ')'));
+    } else {
+      if (pos === 'QB') { u('pass_att', 'Pass attempts'); u('rush_att', 'carries'); }
+      else if (pos === 'RB') { u('rush_att', 'Carries'); u('tgt', 'targets'); }
+      else { u('tgt', 'Targets'); u('tshare', 'target share', true); }
+      who.appendChild(document.createTextNode([pos, h.team].filter(Boolean).join(' · ') + ' · '));
+      var ok = !h.inj || /^(active|probable)$/i.test(h.inj);
+      who.appendChild(ok ? document.createTextNode('not on the injury report') :
+        mk('span', 'ph-inj', h.inj + ' on the injury report' + (h.snap != null ? ' · ' + h.snap + '% of snaps' : '')));
+      if (use.length) who.appendChild(document.createTextNode(' · ' + use.join(' · ')));
+    }
     m.appendChild(who);
     var lg = mk('div', 'ph-lg');
-    [['hit', td ? 'Scored' : (under ? 'Under ' : 'Over ') + l], ['miss', td ? 'No TD' : (under ? 'Not under' : 'Not over')]]
+    [['hit', soc ? sw[1] : td ? 'Scored' : (under ? 'Under ' : 'Over ') + l],
+      ['miss', soc ? sw[2] : td ? 'No TD' : (under ? 'Not under' : 'Not over')]]
       .forEach(function (a) { var x = mk('span'); x.appendChild(mk('i', 'sw ' + a[0])); x.appendChild(document.createTextNode(a[1])); lg.appendChild(x); });
     m.appendChild(lg);
-    m.appendChild(chart(m, gs, line, l, under, s));
+    m.appendChild(chart(m, gs, line, l, under, s, soc ? {k: k, sw: sw, h: h} : null));
     // the same numbers as a table (screen readers, and exact values)
-    var cols = [s].concat(pos === 'QB' ? ['pass_att', 'pass_cmp'] : pos === 'RB' ? ['rush_att', 'tgt'] : ['tgt', 'rec'])
+    var cols = (soc ? SOC_COLS[s] || [s, 'min'] :
+      [s].concat(pos === 'QB' ? ['pass_att', 'pass_cmp'] : pos === 'RB' ? ['rush_att', 'tgt'] : ['tgt', 'rec']))
       .filter(function (c, i, a) { return a.indexOf(c) === i && (c === s || h.cols.indexOf(c) >= 0); });
     var det = mk('details', 'ph-log'), tb = mk('table', 'bk'), hr = mk('tr'), body = mk('tbody');
-    det.appendChild(mk('summary', null, 'Game by game (' + n + ')'));
-    ['Wk', 'Opp'].concat(cols.map(function (c) { return SHORT[c] || c; }), ['']).forEach(function (t) { hr.appendChild(mk('th', null, t)); });
+    det.appendChild(mk('summary', null, (soc ? 'Match by match (' : 'Game by game (') + n + ')'));
+    [soc ? 'Date' : 'Wk', 'Opp'].concat(cols.map(function (c) { return SHORT[c] || c; }), ['']).forEach(function (t) { hr.appendChild(mk('th', null, t)); });
     var th = mk('thead'); th.appendChild(hr); tb.appendChild(th);
     gs.slice().reverse().forEach(function (g) {
-      var tr = mk('tr');
-      tr.appendChild(mk('td', null, String(g.wk))); tr.appendChild(mk('td', null, g.opp));
-      cols.forEach(function (c) { var v = val(h, g.r, c); tr.appendChild(mk('td', null, v == null ? '-' : String(v))); });
+      var tr = mk('tr'), oc = mk('td', null, g.opp);
+      oc.title = g.opp;
+      tr.appendChild(mk('td', null, soc ? day(g.wk) : String(g.wk))); tr.appendChild(oc);
+      cols.forEach(function (c) {
+        var v = val(h, g.r, c);
+        tr.appendChild(mk('td', null, v == null ? '-' : String(v) + (c === 'min' && val(h, g.r, 'st') === 0 ? ' sub' : '')));
+      });
       var rc = mk('td', g.hit ? 'ok' : 'no');
       rc.appendChild(mk('span', null, g.hit ? '✓' : '✗')); rc.firstChild.setAttribute('aria-hidden', 'true');
       rc.appendChild(mk('span', 'sr', g.hit ? 'hit' : 'missed'));
@@ -265,9 +334,10 @@ PAGE_JS = """
     });
     tb.appendChild(body); det.appendChild(tb); m.appendChild(det);
   }
-  // one bar a game (newest right) against the line: the bet's side hit (green) or not (grey)
-  function chart(m, gs, line, l, under, s) {
-    var wrap = mk('div', 'ph-chart'), tip = mk('div', 'ph-tip'), td = s === 'td';
+  // one bar a game (newest right) against the line: the bet's side hit (green) or not (grey).
+  // o: a soccer milestone ({k, sw: socWords, h: his season}): dates under the bars, minutes in the tooltips
+  function chart(m, gs, line, l, under, s, o) {
+    var wrap = mk('div', 'ph-chart'), tip = mk('div', 'ph-tip'), td = s === 'td', soc = !!o;
     tip.hidden = true;
     var W = Math.max(260, Math.round(m.clientWidth || 320)), H = 164, L = 30, R = 6, T = 18, B = 22;
     var pw = W - L - R, ph = H - T - B, n = gs.length;
@@ -275,12 +345,16 @@ PAGE_JS = """
     var st = step(hi / 3), top = Math.ceil(hi * 1.08 / st) * st;
     function y(v) { return T + ph - ph * v / top; }
     var svg = sv('svg', {viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, 'class': 'ph-svg', role: 'group',
-      'aria-label': 'His ' + (STAT[s] || s) + ' each game this season, against the line ' + l});
+      'aria-label': 'His ' + (STAT[s] || s) + (soc ? ' each match this season, against ' + o.k + '+' :
+        ' each game this season, against the line ' + l)});
     for (var t = 0; t <= top + 1e-9; t += st) {
       svg.appendChild(sv('line', {x1: L, x2: W - R, y1: y(t), y2: y(t), 'class': t === 0 ? 'base' : 'grid'}));
       svg.appendChild(sv('text', {x: L - 6, y: y(t) + 3.5, 'text-anchor': 'end', 'class': 'tick'}, num(t)));
     }
     var band = pw / n, bw = Math.min(24, Math.max(3, band * 0.66)), bars = [];
+    // the labels under the bars (weeks, or soccer dates): every one that fits, counted back from the newest
+    var caps = gs.map(function (g) { return soc ? day(g.wk, true) : String(g.wk); });
+    var every = Math.max(1, Math.ceil((6 * Math.max.apply(null, caps.map(function (c) { return c.length; })) + 2) / band));
     gs.forEach(function (g, i) {
       var cx = L + band * (i + 0.5), x0 = cx - bw / 2, x1 = cx + bw / 2, yb = y(0);
       var yt = Math.min(y(g.v), yb - 2), r = Math.min(4, bw / 2, yb - yt);
@@ -288,25 +362,29 @@ PAGE_JS = """
         'Q' + x0 + ',' + yt + ' ' + (x0 + r) + ',' + yt + 'L' + (x1 - r) + ',' + yt + 'Q' + x1 + ',' + yt + ' ' + x1 + ',' +
         (yt + r) + 'L' + x1 + ',' + yb + 'Z'});
       svg.appendChild(b); bars.push(b);
-      if (band >= 14 || (n - 1 - i) % 2 === 0)
-        svg.appendChild(sv('text', {x: cx, y: H - 6, 'text-anchor': 'middle', 'class': 'cap'}, String(g.wk)));
+      if ((n - 1 - i) % every === 0)
+        svg.appendChild(sv('text', {x: cx, y: H - 6, 'text-anchor': 'middle', 'class': 'cap'}, caps[i]));
     });
     var yl = y(line), last = gs[n - 1], vy = Math.max(11, Math.min(y(last.v), y(0) - 2) - 5);
     svg.appendChild(sv('line', {x1: L, x2: W - R, y1: yl, y2: yl, 'class': 'ref'}));
     var clash = Math.abs(vy - (yl - 4)) < 13;  // the newest bar's label sits at the right end too
     svg.appendChild(sv('text', {x: clash ? L + 4 : W - R, y: yl - 4, 'text-anchor': clash ? 'start' : 'end', 'class': 'reflab'},
-      td ? '1+ TD' : 'Line ' + l));
+      td ? '1+ TD' : soc ? o.k + '+' : 'Line ' + l));
     svg.appendChild(sv('text', {x: L + band * (n - 0.5), y: vy, 'text-anchor': 'middle', 'class': 'vlab'}, String(last.v)));
     gs.forEach(function (g, i) {
-      var said = td ? (g.v >= 1 ? 'scored' : 'no TD') : g.v > line ? 'over' : g.v < line ? 'under' : 'on the line';
+      var said = td ? (g.v >= 1 ? 'scored' : 'no TD') : soc ? (g.hit ? o.sw[1] : o.sw[2]).toLowerCase() :
+        g.v > line ? 'over' : g.v < line ? 'under' : 'on the line';
+      var mn = soc ? val(o.h, g.r, 'min') : null, sub = soc && val(o.h, g.r, 'st') === 0;
+      var when = soc ? day(g.wk) : 'Week ' + g.wk, vs = g.opp ? ' vs ' + g.opp : '';
       var hb = sv('rect', {x: L + band * i, y: T, width: band, height: ph, 'class': 'hitbox', tabindex: '0', role: 'img',
-        'aria-label': 'Week ' + g.wk + (g.opp ? ' vs ' + g.opp : '') + ': ' + g.v + ' ' + (STAT[s] || s) + ', ' + said});
+        'aria-label': when + vs + ': ' + g.v + ' ' + (STAT[s] || s) + ', ' + said +
+          (soc && mn != null ? ', ' + mn + ' minutes' + (sub ? ' off the bench' : '') : '')});
       function on() {
         bars.forEach(function (b, j) { b.classList.toggle('on', j === i); });
         tip.textContent = '';
         tip.appendChild(mk('b', null, String(g.v)));
-        tip.appendChild(document.createTextNode('Wk ' + g.wk + (g.opp ? ' vs ' + g.opp : '') + ' · ' + said +
-          (g.hit ? ' ✓' : '')));
+        tip.appendChild(document.createTextNode((soc ? when : 'Wk ' + g.wk) + vs + ' · ' + said + (g.hit ? ' ✓' : '') +
+          (soc && mn != null ? ' · ' + mn + ' min' + (sub ? ' off the bench' : '') : '')));
         tip.hidden = false;
         var sc = (svg.getBoundingClientRect().width || W) / W, cw = wrap.clientWidth, tw = tip.offsetWidth;
         tip.style.left = Math.max(0, Math.min(cw - tw, (L + band * (i + 0.5)) * sc - tw / 2)) + 'px';
@@ -322,8 +400,11 @@ PAGE_JS = """
   }
   // tapping (or Enter on) a prop line opens its sheet; Esc or the backdrop closes a sheet; Tab stays inside it
   document.addEventListener('click', function (e) {
-    var r = e.target.closest ? e.target.closest('[data-bp]') : null;
-    if (r && !e.target.closest('a, button, summary')) window.bmProp(r);
+    if (!e.target.closest || e.target.closest('a, button, summary')) return;
+    var r = e.target.closest('[data-bp]');
+    if (r) { window.bmProp(r); return; }
+    var t = e.target.closest('.spboard tbody tr');  // a soccer board row: the price tapped, if one was
+    if (t) bmSoc(t, e.target.closest('.ms'));
   });
   document.addEventListener('keydown', function (e) {
     var box = document.getElementById('bmsheet'), open = box && !box.hidden;
@@ -336,9 +417,12 @@ PAGE_JS = """
       else if (!e.shiftKey && cur === z) { a.focus(); e.preventDefault(); }
       return;
     }
-    if (!open && (e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-bp], [data-tap]')) {
+    if (!open && (e.key === 'Enter' || e.key === ' ') && e.target.matches &&
+        e.target.matches('[data-bp], [data-tap], .spboard tbody tr')) {
       e.preventDefault();
-      if (e.target.matches('[data-bp]')) window.bmProp(e.target); else e.target.click();
+      if (e.target.matches('[data-bp]')) window.bmProp(e.target);
+      else if (e.target.matches('.spboard tbody tr')) bmSoc(e.target, null);
+      else e.target.click();
     }
   });
 })();
@@ -677,11 +761,12 @@ table.props tr.pgroup td { background: var(--surface-2); padding-top: 11px; }
 table.props tr.pgroup td small { display: inline; margin-left: 8px; }
 table.props td .kchip { margin-right: 2px; }
 table.props td small.pctx { margin-top: 3px; line-height: 1.4; white-space: normal; }
-table.props td .ms { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; row-gap: 2px; }
-table.props td .ms + .ms { margin-top: 4px; }
-table.props td .ms .k { color: var(--muted); font-weight: 700; min-width: 3.2em; }
-table.props td .ms i { font-style: normal; color: var(--muted); font-size: .78rem; white-space: nowrap; }
-table.props td .ms i.v { color: var(--good-ink); font-weight: 700; }
+table.props td .ms, .bs-dl .ms { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; row-gap: 2px; }
+table.props td .ms + .ms, .bs-dl .ms + .ms { margin-top: 4px; }
+table.props td .ms .k, .bs-dl .ms .k { color: var(--muted); font-weight: 700; min-width: 3.2em; }
+table.props td .ms i, .bs-dl .ms i { font-style: normal; color: var(--muted); font-size: .78rem; white-space: nowrap; }
+table.props td .ms i.v, .bs-dl .ms i.v { color: var(--good-ink); font-weight: 700; }
+.bs-dl .ms.bs-on { background: var(--brand-soft); border-radius: 6px; margin-left: -6px; margin-right: -6px; padding: 2px 6px; }
 .pboard .pstats { margin-top: 6px; }
 .ev-pos { color: var(--good-ink); font-weight: 800; }
 .ev-neg { color: var(--muted); }
@@ -938,7 +1023,7 @@ html.bs-lock, html.bs-lock body { overflow: hidden; }
   color: var(--ink-2); font-size: 1.3rem; line-height: 1; cursor: pointer; }
 .bs-x:hover { color: var(--ink); border-color: var(--line-2); }
 .bs-x:focus-visible, .bs-open:focus-visible, .bs-go:focus-visible, [data-bp]:focus-visible, [data-tap]:focus-visible,
-.ph-log summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.spboard tbody tr:focus-visible, .ph-log summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .bs-top { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; padding-right: 36px; }
 .bs-game { color: var(--muted); font-size: .78rem; }
 .bs-title { font-size: 1.2rem; font-weight: 800; letter-spacing: -.015em; line-height: 1.3; margin: 9px 0 2px; color: var(--ink); }
@@ -974,8 +1059,8 @@ html.bs-lock, html.bs-lock body { overflow: hidden; }
 .bline.tap { cursor: pointer; transition: border-color .2s; }
 .bline.tap:hover { border-color: var(--line-2); }
 .bline .bwhy { color: var(--brand); font-weight: 700; font-size: .76rem; white-space: nowrap; }
-[data-bp] { cursor: pointer; }
-table.bk tr[data-bp]:hover td, tr[data-tap]:hover td { background: var(--surface-2); }
+[data-bp], .spboard tbody tr { cursor: pointer; }
+table.bk tr[data-bp]:hover td, tr[data-tap]:hover td, .spboard tbody tr:hover td { background: var(--surface-2); }
 .phint { color: var(--muted); font-size: .76rem; margin: -4px 0 8px; }
 .ph-sum { color: var(--ink) !important; font-size: .9rem !important; }
 .ph-line { font-size: .82rem !important; }
@@ -1006,6 +1091,7 @@ table.bk tr[data-bp]:hover td, tr[data-tap]:hover td { background: var(--surface
 .ph-log { margin-top: 10px; }
 .ph-log summary { cursor: pointer; font-size: .8rem; font-weight: 700; color: var(--ink-2); }
 .ph-log table { margin-top: 8px; }
+.ph-log td:nth-child(2) { max-width: 9.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ph-log td.ok { color: var(--good-ink); font-weight: 800; } .ph-log td.no { color: var(--muted); font-weight: 800; }
 @media (max-width: 640px) {
   .bs-panel { left: 0; right: 0; top: auto; bottom: 0; transform: none; width: 100%; max-height: 90vh;

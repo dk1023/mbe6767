@@ -59,10 +59,19 @@ card, a bet still open from an earlier run, or any player-prop line (props board
   last season), his usage (targets and target share, carries, or pass attempts), whether he's on the
   injury report, a bar a game (green where the side hit, grey where it didn't, the line dashed), and the game
   log as a table.
+- **Soccer props:** tap a player on a match's props board, or one of his prices (1+, 2+, ...), for his matches
+  this season against that milestone. You get how often he reached it this season and in his last 5, his
+  averages (a match, per 90 minutes, last season), his starts and minutes, ESPN's lineup once it's out (else the
+  minutes the model expects), a bar a match with its date, and the match log. Every competition in the ESPN
+  history counts (Premier League, La Liga, Serie A, Champions and Europa League), up to his last 20 matches.
 - **Where it comes from:** each run stores every NFL board player's season from nflverse (`props.attach_history`,
-  `playersim.Projector.history`). The phone page carries it as one JSON block (`id="bmph"`, about 130 KB). The
-  sheets are drawn in the browser (`theme.PAGE_JS`: `bmSheet`, `bmProp`). A sheet is context, not a new rule:
-  nothing about which bets are recommended changed.
+  `playersim.Projector.history`), and every soccer board player's from ESPN's box scores
+  (`props_soccer.player_seasons`, `soccer_stats.Model.history`). A season always stops before the game itself:
+  NFL by the week, soccer by the match day (`engine._player_seasons`, which also fills games carried over from
+  kickoff). The phone page carries it as one JSON block (`id="bmph"`): about 130 KB for the NFL, plus about
+  600 KB on days with soccer boards (much less once compressed). The sheets are drawn in the browser
+  (`theme.PAGE_JS`: `bmSheet`, `bmProp`, `bmSoc`). A sheet is context, not a new rule: nothing about which bets
+  are recommended changed.
 
 ### Use it on your phone
 

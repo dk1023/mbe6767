@@ -1109,7 +1109,7 @@ def game_sheet(d, sid, unit, open_js=None):
 
 def _phist(d, player, stat, line, side):
     """Where bmHist draws his season (from ph_script's data)."""
-    if d is None or d.get("sport") != "nfl" or line is None or pd.isna(line):
+    if d is None or d.get("sport") not in ("nfl", "soccer") or line is None or pd.isna(line):
         return None
     return ui.div(class_="bs-sec phist", **{"data-g": engine.game_id(d), "data-p": player, "data-s": stat,
                                             "data-l": f"{float(line):g}",
@@ -1125,6 +1125,14 @@ def _prop_record(side: str):
                 ui.p(f"Tracked prop {side.lower()}s so far{paused}: {_wl(r)}, {r['units']:+.2f}u at 1 unit each."))
 
 
+def _pdesc(p, d=None) -> str:
+    """A player prop in words, by its sport: 'Saka to score', 'Bryce Young over 233.5 passing yards'."""
+    if (p.get("sport") or (d or {}).get("sport")) == "soccer":
+        from . import props_soccer as PSO
+        return PSO.describe(p)
+    return PR.describe(p)
+
+
 def prop_sheet(d, p, sid, unit, open_js=None):
     """A player prop's sheet: the price against the exchanges and the simulation, why, the rules, his season game
     by game against the line, and how tracked props on that side have done. p: a recommended prop or a game's
@@ -1136,7 +1144,7 @@ def prop_sheet(d, p, sid, unit, open_js=None):
     units = p.get("units") or ((p.get("stake") or 0) / unit if unit else 0)
     venue = "Polymarket" if p.get("book") == "polymarket_buy" else "DraftKings"
     head = _head("RECOMMENDED" if rec else "PLAYER PROP", "rec" if rec else "lean", _game_txt(d) if d else "",
-                 f"{PR.describe(p)} {amer(odds)}",
+                 f"{_pdesc(p, d)} {amer(odds)}",
                  f"at {venue}" + (f" · {units:g}u (${units * unit:,.2f})" if rec and units else ""))
     pm, pk, pp, ps = p.get("p_mkt"), p.get("p_kal"), p.get("p_poly"), p.get("p_sim")
     ex = " · ".join(t for t in ((f"Kalshi {pk:.0%}" if pk is not None else ""),
@@ -1167,7 +1175,7 @@ def logged_sheet(d, p, sid, unit, open_js=None):
     prop = p["market"] == "PROP"
     units = (p.get("stake") or 0) / unit if unit else 0
     mp = p.get("model_prob")
-    title = (PR.describe(p) if prop else engine.describe_bet(p)) + f" {amer(p['odds'])}"
+    title = (_pdesc(p, d) if prop else engine.describe_bet(p)) + f" {amer(p['odds'])}"
     head = _head("STILL OPEN", "lean", _game_txt(d) if d else "", title,
                  f"found at {BOOKS.get(p['book'], p['book'])} · {units:g}u (${units * unit:,.2f})")
     tiles = ui.div(_tile("Take it at", f"{amer(p['odds'])}", "or better"),
@@ -1220,11 +1228,15 @@ def list_sheets(items, unit, nav_for):
 
 
 def ph_data(games) -> dict:
-    """{game id: {player: his season (props.attach_history) plus his injury-report status}} for each NFL game,
-    read by the prop sheets (theme.PAGE_JS bmHist)."""
+    """{game id: {player: his season}} for each game with player seasons, read by the prop sheets (theme.PAGE_JS
+    hist): NFL players from props.attach_history plus their injury-report status, soccer players from
+    props_soccer.player_seasons (with ESPN's lineup role and expected minutes)."""
     out = {}
     for d in games:
-        if d.get("sport") != "nfl" or not d.get("phist"):
+        if d.get("sport") not in ("nfl", "soccer") or not d.get("phist"):
+            continue
+        if d["sport"] == "soccer":
+            out[engine.game_id(d)] = d["phist"]
             continue
         inj = {}
         for t in (d["home"], d["away"]):
@@ -1901,7 +1913,7 @@ def soccer_props_board(d):
     t0 = next((t for t, _ in sides if any(r["team"] == t for r in rows)), d["home"])
     s0 = next((s for s, _ in stats if any(r["team"] == t0 and (r.get("stat") or "goal") == s for r in rows)), stats[0][0])
 
-    def label(st, k):
+    def label(st, k):  # (a tapped price's sheet reads its milestone back from this: 'N+', else 1)
         if st == "goal":
             return "To score" if k == 1 else f"{k}+"
         return "Yes" if st == "soa" and k == 1 else f"{k}+"
@@ -1926,7 +1938,9 @@ def soccer_props_board(d):
                 ui.tags.i(f"Kalshi {r['kal']:.0%} · {O.spct(r['edge'])}", class_="v" if r.get("edge", 0) > 0 else None)
                 if r.get("kal") is not None else None,
                 ui.span("BET", class_="kchip rec") if r.get("rec") else None, class_="ms"))
-        return ui.tags.tr(ui.tags.td(ui.tags.b(name), ui.tags.small(" · ".join(b for b in bits if b))), ui.tags.td(*lines))
+        # a row opens his sheet (theme.PAGE_JS bmSoc: the player from <b>, the stat from its table's data-stat)
+        return ui.tags.tr(ui.tags.td(ui.tags.b(name), ui.tags.small(" · ".join(b for b in bits if b))), ui.tags.td(*lines),
+                          tabindex="0")
 
     tables = []
     for t, _ in sides:
@@ -1945,7 +1959,8 @@ def soccer_props_board(d):
                                    **{"data-v": t}) for t, nm in sides], class_="chips ptabs")
     stabs = ui.div(*[ui.tags.button(lab, type="button", class_="on" if s == s0 else None, onclick="bmProps(this,'stat')",
                                     **{"data-v": s}) for s, lab in stats], class_="chips ptabs pstats")
-    board = ui.div(ui.h6("Player props"), tabs, stabs, *tables, ui.div(
+    hint = ui.div("Tap a price for his matches this season against it.", class_="phint") if d.get("phist") else None
+    board = ui.div(ui.h6("Player props"), hint, tabs, stabs, *tables, ui.div(
         "DraftKings' price for each milestone, the model's chance if he plays, and Kalshi's chance and value where "
         "Kalshi lists the prop (goalscorers; assists and goal-or-assist in the Premier and Champions League). The "
         "model: his shots, shots on target, goals and assists per 90 from ESPN's box scores (this season and last) "
@@ -1961,7 +1976,8 @@ def soccer_props_board(d):
         + ("" if _soccer_overs() else " No soccer prop is a bet for now: they're all overs (to score, an assist), "
            "and prop overs are paused after going 1-9 here and 6-19 in the NFL. Prices are still logged."),
         class_="note"),
-        class_="sect pboard", **{"data-team": t0, "data-stat": s0})
+        class_="sect pboard spboard", **{"data-team": t0, "data-stat": s0, "data-g": engine.game_id(d),
+                                         "data-gt": _game_txt(d)})
     # htmltools indents every tag on its own line; with thousands of price lines that's about half the board's
     # size. Between these tags the spaces show nothing (the chips and price lines are flex rows), so they go.
     return ui.HTML(re.sub(r">\s+<", "><", str(board)))
