@@ -1021,13 +1021,23 @@ def rule_list(x: dict, cfg: dict) -> list[tuple[bool, str]]:
 VETO = (-0.15, -0.05)
 
 
+_PJ: dict = {"t": 0.0, "pj": None, "dir": None}
+
+
 def projector():
-    """The player simulation's data for this run (None, with the reason, when it can't load)."""
+    """The player simulation's data for this run (None, with the reason, when it can't load). Kept for an hour, so
+    the run's later uses (engine: the players' seasons for games carried over from kickoff) don't load it again;
+    its stats file is only refreshed every 12 hours anyway."""
+    import time
     from . import playersim as PS
+    if _PJ["pj"] is not None and _PJ["dir"] == str(PS.DATA_DIR) and time.time() - _PJ["t"] < 3600:
+        return _PJ["pj"], ""
     try:
-        return PS.Projector(), ""
+        pj = PS.Projector()
     except Exception as e:
         return None, f"Player props: the simulation didn't run ({type(e).__name__}: {e})"
+    _PJ.update(t=time.time(), pj=pj, dir=str(PS.DATA_DIR))
+    return pj, ""
 
 
 STAT_ORDER = ["pass_yds", "pass_att", "pass_cmp", "pass_tds", "pass_int", "rush_yds", "rush_att", "rec", "rec_yds",

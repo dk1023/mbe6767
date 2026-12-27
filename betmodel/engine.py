@@ -157,6 +157,10 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     n_carry = _carry_started(details, load_last())
     if n_carry:
         notes.append(f"Kept the pre-kickoff prediction and bet for {n_carry} game(s) under way or finished")
+    try:  # the prop sheets' player seasons: games carried over without them, and never a game's own week
+        _player_seasons(details, sw)
+    except Exception as e:
+        print(f"  ! player seasons for the prop sheets: {e}")
     _attach_espn(details, espn_games, sm.teams)
     progress(0.90, "Grading finished picks")
     settled = picks.settle(df, g, espn_games, _espn_index(details))
@@ -331,6 +335,28 @@ def _carry_started(details: list, prev, hours: float = CARRY_H) -> int:
         if d.get("sport") == "soccer" and k not in have and ko is not None and now - pd.Timedelta(hours=hours) <= ko <= now:
             details.append(d)
             n += 1
+    return n
+
+
+def _player_seasons(details: list, sw) -> int:
+    """The prop sheets' player seasons (d['phist']) for the NFL week sw = (season, week). Games that have none get
+    one: a game carried over from kickoff keeps its pre-kickoff record, and records priced before the seasons were
+    saved have none. Then every game's seasons stop before the week itself, so a game that has been played (and
+    posted) never shows in its own players' seasons. Returns how many players were filled in."""
+    if not sw:
+        return 0
+    n = 0
+    miss = {(d["home"], d["away"]): d for d in details if d.get("sport") == "nfl" and not d.get("phist")
+            and (d.get("sim_lines") or d.get("props") or d.get("prop_checks"))}
+    if miss:
+        from . import props
+        n = props.attach_history(miss, props.projector()[0])
+    season, wk = int(sw[0]), int(sw[1])
+    for d in details:
+        if d.get("sport") == "nfl":
+            for h in (d.get("phist") or {}).values():
+                if h.get("season") == season and h.get("rows"):
+                    h["rows"] = [r for r in h["rows"] if int(r[0]) < wk]
     return n
 
 

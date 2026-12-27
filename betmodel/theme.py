@@ -202,9 +202,10 @@ PAGE_JS = """
   function hist(m) {
     var gid = m.getAttribute('data-g'), p = m.getAttribute('data-p'), s = m.getAttribute('data-s');
     var l = m.getAttribute('data-l'), line = parseFloat(l), under = m.getAttribute('data-side') === 'UNDER';
-    var h = (phData()[gid] || {})[p], name = STAT[s] || s, td = s === 'td';
+    var game = phData()[gid], h = (game || {})[p], name = STAT[s] || s, td = s === 'td';
     m.textContent = '';
     m.appendChild(mk('h6', null, 'His season against this line'));
+    if (!game) { m.appendChild(mk('p', 'note', "This run didn't save the players' seasons for this game.")); return; }
     if (!h || !h.rows || !h.rows.length) { m.appendChild(mk('p', 'note', 'No game log for him this season.')); return; }
     var gs = [];
     h.rows.forEach(function (r) {
