@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pandas as pd
 
-from . import db, freeodds, odds as O, odds_api
+from . import db, freeodds, halves as HV, odds as O, odds_api
 
 ROOT = Path(__file__).resolve().parent.parent
 # Rules a bet must pass to be RECOMMENDED (on top of the minimum edge):
@@ -451,6 +451,24 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                               "home": h, "away": a, "fair_odds": 1 / best["model_prob"],
                               "stake": _stake(best["model_prob"], best["odds"], cfg),
                               "units": units_for(best["model_prob"], best["odds"], cfg), "source": "auto"})
+        # the half markets (halves.py): Kalshi's half prices against the exchanges' live full-match prices split into
+        # halves, with the model blended in; at most one half bet a match, under the same rules as any other bet
+        hv, hq = None, (g.get("rec") or {}).get("halves")
+        if hq and pk is not None and pok is not None and {"1X2", "OU25"} <= set(g.get("sharp_live", ())):
+            try:  # an extra: a problem here never costs the match its other numbers
+                hv = HV.price_match(hq, (mk_model.lh, mk_model.la), pk, float(pok[0]), w, freeodds.kalshi_fee())
+                if hv:
+                    hb = choose_best(hv["offers"], "soccer", cfg)
+                    hv["best"], hv["pick"] = hb, bool(hb and not hb.get("block"))
+                    if hv["pick"]:
+                        hu = min(units_for(hb["model_prob"], hb["odds"], cfg), HV.MAX_UNITS)  # capped while new
+                        cands.append({**hb, "sport": "soccer", "comp": g["comp"],
+                                      "game_date": g["date"].strftime("%Y-%m-%d"), "home": h, "away": a,
+                                      "fair_odds": 1 / hb["model_prob"],
+                                      "stake": round(hu * cfg.get("unit", 10), 2), "units": hu, "source": "auto"})
+            except Exception as e:
+                print(f"  ! half markets {h} v {a}: {e}")
+                hv = None
         ko = g.get("kickoff")
         # which Kalshi markets this game is, and which Polymarket event, with the kickoff their closing prices are
         # taken at: never an estimated one (a game whose time is only a guess waits for ESPN's)
@@ -481,6 +499,18 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                                    "updated": None if e["_upd"] is None else str(e["_upd"]),
                                    "p_fair": e["p_win"], "p_mkt": e["p_win_mkt"], "edge": e["edge"],
                                    "edge_mkt": e["edge_mkt"], "rec": int(rec)})
+            hb, mx = (hv or {}).get("best") or {}, pick_rules(cfg)["max_odds"].get("soccer")
+            for e in (hv or {}).get("offers") or []:  # Kalshi's half prices (longshots past the cap can't be bets)
+                if mx and e["odds"] > mx + 1e-9:
+                    continue
+                rec = bool(hv.get("pick") and e["market"] == hb.get("market") and e["selection"] == hb.get("selection")
+                           and e["line"] == hb.get("line"))
+                price_rows.append({"sport": "soccer", "comp": g["comp"], "game_date": g["date"].strftime("%Y-%m-%d"),
+                                   "home": h, "away": a, "market": e["market"], "selection": e["selection"],
+                                   "line": e["line"], "odds": e["odds"], "book": e["book"],
+                                   "kickoff": None if ko is None or pd.isna(ko) else str(ko), "hrs": hrs,
+                                   "updated": None, "p_fair": e["p_win"], "p_mkt": e["p_win_mkt"], "edge": e["edge"],
+                                   "edge_mkt": e["edge_mkt"], "rec": int(rec)})
         rows.append(row)
         if details is not None:
             ab = av.absences if av else {}
@@ -504,6 +534,7 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                 "lineup_adj": lu_adj,
                 "best": best,
                 "pick": bool(best and not best.get("block")),
+                "halves": hv,  # Kalshi's half markets priced (halves.price_match), or None
             })
     _log_prices(price_rows, kalshi_rows, pm_rows)
     return pd.DataFrame(rows), cands

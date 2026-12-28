@@ -248,10 +248,12 @@ def best_bets(with_preds: bool = True) -> pd.DataFrame:
     Adds u1 = profit if exactly 1 unit had been staked (won: odds - 1, lost: -1, push: 0), and stay_away (the
     game was a STAY AWAY: see picks.trap). with_preds=False skips re-simulating each game's prediction (the
     records alone: the bet sheets' label records)."""
+    from . import halves as HV
     d = db.picks()
     if d.empty:
         return d
-    d = d[d["source"].isin(list(KINDS)) & (d["market"] != "PROP")].copy()  # game bets (props: Pick tracker)
+    # game bets on the full match (props: Pick tracker; soccer halves: their own section, half_bets)
+    d = d[d["source"].isin(list(KINDS)) & (d["market"] != "PROP") & ~d["market"].isin(list(HV.MARKETS))].copy()
     d["prio"] = d["source"].map({"auto": 0, "lean": 1, "leastbad": 2})
     d = d.sort_values(["prio", "id"]).drop_duplicates(["sport", "game_date", "home", "away"], keep="first")
     d["u1"] = np.where(d["status"] == "won", d["odds"] - 1, np.where(d["status"] == "lost", -1.0, 0.0))
@@ -281,6 +283,18 @@ def best_bets(with_preds: bool = True) -> pd.DataFrame:
         mhits.append(prediction_hit({"result": mc}, hs, as_) if mc else None)
     d["pred"], d["pred_hit"], d["pred_model_hit"] = preds, hits, mhits
     return d
+
+
+def half_bets() -> pd.DataFrame:
+    """Every soccer half bet (Kalshi: who wins a half, the goals in a half), kept apart from best_bets' one bet a game
+    on the full match, with u1 (profit at exactly 1 unit). They're all recommended bets (halves have no leans)."""
+    from . import halves as HV
+    d = db.picks()
+    if d.empty:
+        return d
+    d = d[d["market"].isin(list(HV.MARKETS)) & (d["source"] == "auto")].copy()
+    d["u1"] = np.where(d["status"] == "won", d["odds"] - 1, np.where(d["status"] == "lost", -1.0, 0.0))
+    return d.sort_values(["game_date", "id"]).reset_index(drop=True)
 
 
 # ------------------------------------------------------------------ betting the prediction itself
@@ -626,7 +640,8 @@ def view(unit: float = 10.0, limit: int = 200):
                           "numbers. A prediction is scored only on ESPN's confirmed final, and every game with a "
                           "forecast made before kickoff counts, even when its pick doesn't (a pick logged after "
                           "kickoff is set aside; the forecast made before it isn't). Player props have their own "
-                          "record in the Pick tracker.", class_="note"),
+                          "record in the Pick tracker; soccer half bets (Kalshi) have their own section below, outside "
+                          "these records.", class_="note"),
                  class_="rhead"),
         tags.div(kpi("Recommended game picks", _rec_txt(rec) if rec["n"] else "-",
                      (f"{money(rec)} at 1u each (paper)" + (f" · {rec['open']} open" if rec["open"] else ""))
@@ -748,6 +763,37 @@ def view(unit: float = 10.0, limit: int = 200):
                                                       "Running", "Prediction (blend)"]])),
                                 tags.tbody(*rows), class_="bk rtable"), class_="sect") if rows else
             tags.div("Nothing graded yet.", class_="note"),
+            class_="rsec"))
+    hb = half_bets()
+    if len(hb):  # soccer halves: their own record, never mixed into the one-bet-a-game records above
+        hr = bet_record(hb)
+        g = hb[hb["status"].isin(["won", "lost", "push"])].copy()
+        g["run"] = g["u1"].cumsum()
+        rows = [tags.tr(tags.td(pd.Timestamp(t.game_date).strftime("%a %d %b")),
+                        tags.td(f"{t.home} v {t.away}", tags.small(COMP_NAMES.get(t.comp, t.comp))),
+                        tags.td(t.score or ""),
+                        tags.td(tags.span("HALF", class_="kchip rec"), " ",
+                                tags.b(f"{engine.describe_bet(t._asdict())} {amer(t.odds)}"),
+                                tags.small(f"edge {O.spct(t.edge)}" if pd.notna(t.edge) else "")),
+                        tags.td(tags.span({"won": "HIT", "lost": "MISS", "push": "PUSH"}[t.status], class_=f"res {t.status}")),
+                        tags.td(f"{t.u1:+.2f}u"), tags.td(f"{t.run:+.2f}u"), class_=f"rrow {t.status}")
+                for t in g.iloc[::-1].head(limit).itertuples()]
+        kc = hb["kclv"].dropna() if "kclv" in hb else pd.Series(dtype=float)
+        sections.append(tags.div(
+            tags.div(tags.h4("Soccer halves (Kalshi)"), tags.div(
+                tags.span(_rec_txt(hr) if hr["n"] else "-", class_="big"),
+                tags.span(f"{hr['hit']:.1%} hit" if hr["hit"] is not None else ""),
+                tags.span(f"1u each: {money(hr)}", class_="pos" if hr["units"] >= 0 else "neg") if hr["n"] else None,
+                tags.span(f"vs Kalshi's close {O.spct(kc.mean())} on {len(kc)}" if len(kc) else ""),
+                tags.span(f"{hr['open']} open" if hr["open"] else ""), class_="srec"), class_="shead"),
+            tags.div("Recommended bets on who wins a half or the goals in a half, at Kalshi's own half prices (fee "
+                     "included), checked against the exchanges' full-match prices split into halves. They're in none "
+                     "of the records above, which are one bet a game on the full match; the Pick tracker counts them "
+                     "with the other recommended bets.", class_="note"),
+            tags.div(tags.table(tags.thead(tags.tr(*[tags.th(h) for h in
+                                                     ["Date", "Game", "Final", "Bet", "Result", "1u P/L", "Running"]])),
+                                tags.tbody(*rows), class_="bk rtable"), class_="sect") if rows else
+            tags.div("None graded yet.", class_="note"),
             class_="rsec"))
     return tags.div(*sections)
 

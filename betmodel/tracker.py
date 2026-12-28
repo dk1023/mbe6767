@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from . import db, odds as O
+from . import db, halves as HV, odds as O
 from .results import COMP_NAMES
 
 BOOK_NAMES = {"draftkings": "DraftKings", "kalshi_buy": "Kalshi", "polymarket_buy": "Polymarket",
@@ -36,7 +36,7 @@ def _clv_src(x: dict):
     if k is not None and pd.notna(k):
         return float(k), "exchanges"
     c = x.get("clv")
-    if c is not None and pd.notna(c) and x["market"] in ("1X2", "OU25", "ML"):
+    if c is not None and pd.notna(c) and x["market"] in ("1X2", "OU25", "ML", *HV.MARKETS):
         return float(c), "close"
     return None, ""
 
@@ -69,6 +69,19 @@ def _prop_kpi(d: pd.DataFrame, unit: float, kpi):
     rec = f"{s['w']}-{s['l']}" + (f"-{s['p']}" if s["p"] else "")
     clv = f" · CLV {O.spct(s['clv'])}" if s["clv"] is not None else ""
     return kpi("Player props", rec, f"{_money(s['pnl'])} ({s['pnl'] / unit:+.1f}u){clv}",
+               tone="pos" if s["pnl"] >= 0 else "neg")
+
+
+def _half_kpi(d: pd.DataFrame, unit: float, kpi):
+    """The soccer half bets' own record (Kalshi; they're in the totals too), once there are any."""
+    if not len(d) or not d["market"].isin(list(HV.MARKETS)).any():
+        return None
+    s = stats(d[d["market"].isin(list(HV.MARKETS))])
+    if not s["n"]:
+        return kpi("Soccer half bets", "-", f"{s['open']} open, none settled yet")
+    rec = f"{s['w']}-{s['l']}" + (f"-{s['p']}" if s["p"] else "")
+    clv = f" · CLV {O.spct(s['clv'])}" if s["clv"] is not None else ""
+    return kpi("Soccer half bets", rec, f"{_money(s['pnl'])} ({s['pnl'] / unit:+.1f}u){clv}",
                tone="pos" if s["pnl"] >= 0 else "neg")
 
 
@@ -120,6 +133,7 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
             tone=("pos" if st["clv"] >= 0 else "neg") if st["n_clv"] else None),
         kpi("Open now", str(st["open"]), f"${st['open_stake']:,.2f} riding" if st["open"] else "none right now"),
         _prop_kpi(d, unit, kpi),
+        _half_kpi(d, unit, kpi),
         class_="rkpis")
     intro = tags.div(
         "A paper record: the model's recommended picks are logged here automatically at their stake, whether or not "
@@ -129,7 +143,8 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
         "the model, no longshots and tight exchange quotes. NFL player props count too: the prop's price against "
         "Kalshi's and Polymarket's prices for the same player and number (their over bias taken out); since Dec 27 "
         "2026 only unders priced +200 or shorter, as prop overs are paused (open ones logged before that say Paused "
-        "and are still graded). Every run checks "
+        "and are still graded). Soccer half bets count too: who wins a half or the goals in a half, at Kalshi's own "
+        "half prices, checked against the exchanges' full-match prices split into halves. Every run checks "
         "every price (every 2 hours, more often in the 6 hours before kickoffs, and whenever the phone page refreshes "
         "itself), so new ones appear here and under Bets to take as soon as they're found. Expect only a few a week: "
         "the books' margin is built into their prices.",

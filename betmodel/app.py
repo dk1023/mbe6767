@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 from shiny import App, reactive, render, ui
 
-from . import cloud, db, engine, history as H, odds as O, props as PR, slate, theme as T
+from . import cloud, db, engine, halves as HV, history as H, odds as O, props as PR, slate, theme as T
 
 LOCAL_TZ = _dt.datetime.now().astimezone().tzinfo
 BOOKS = {"draftkings": "DraftKings", "kalshi_buy": "Kalshi", "polymarket_buy": "Polymarket", "fanduel": "FanDuel",
@@ -339,8 +339,10 @@ def game_card(i, d, active, onclick=None, sheet=None):
         books = f"Market {pct(ps[0])} / {pct(ps[1])} / {pct(ps[2])}" if ps else "Market -"
     line = ui.div(pred, ui.span(" · ".join(x for x in (sim_txt, books) if x)), class_="gline")
     (first, fs), (second, ss) = ((a, "away"), (h, "home")) if d["sport"] == "nfl" else ((h, "home"), (a, "away"))
+    gid = engine.game_id(d)
     return ui.div(ui.div(*top, class_="gtop"), row(first, fs), row(second, ss), line,
-                  best_line(d, sheet or sheet_id("l", engine.game_id(d)), onclick if sheet else None),
+                  best_line(d, sheet or sheet_id("l", gid), onclick if sheet else None),
+                  half_line(d, sheet_id("h", gid) if sheet else sheet_id("lh", gid), onclick if sheet else None),
                   class_="gcard active" if active else "gcard",
                   onclick=onclick or (f"bmActive({i}); " + click("pick_game", str(i)) + OPEN), id=f"c{i}",
                   **{"data-comp": d["comp"], "data-kind": game_kind(d)})
@@ -639,6 +641,8 @@ def why_text(d, b, kind) -> str:
 
 def _why_text(d, b, kind) -> str:
     from . import picks as PK
+    if HV.is_half(b.get("market")):  # a soccer half bet (Kalshi): the market split into halves
+        return HV.why(d, b)
     bet = engine.describe_bet({**b, "home": d["home"], "away": d["away"]})
     price, need = amer(b["odds"]), 1 / b["odds"]
     if b.get("book") in VENUE_OTHERS and b.get("p_win_mkt") is not None and kind != "neg":
@@ -990,6 +994,12 @@ def records() -> dict:
             out[("prop", sd)] = R.bet_record(q)
     except Exception:
         pass
+    try:  # soccer half bets (Kalshi): their own record, like the Results page's section
+        h = R.half_bets()
+        if len(h):
+            out[("soccer", "half")] = R.bet_record(h)
+    except Exception:
+        pass
     _REC.update(t=time.time(), v=out)
     return out
 
@@ -1206,12 +1216,134 @@ def logged_sheet(d, p, sid, unit, open_js=None):
     return _sheet(sid, head, tiles, note, hist, rec, _game_facts(d) if d and not prop else None, open_js=open_js)
 
 
+# ---------------------------------------------------------------------------------- soccer halves (Kalshi)
+def _half_units(p, unit) -> float:
+    u = p.get("units") or ((p.get("stake") or 0) / unit if unit else 0)
+    return u or min(slate.units_for(p["model_prob"], float(p["odds"]), slate.user_config()), HV.MAX_UNITS)
+
+
+def half_sheet(d, p, sid, unit, open_js=None):
+    """A soccer half bet's sheet (Kalshi): the exchanges' full-match prices split into halves, the model's own split
+    and the blend against what the price needs; why and which contract to buy; the rules; the game; and how half
+    bets have done. p: the half bet (d['halves']['best'], or a Bets to take card)."""
+    p = {**p, "home": d["home"], "away": d["away"]}  # an offer from d['halves'] has no team names of its own
+    odds, hv = float(p["odds"]), d.get("halves") or {}
+    units = _half_units(p, unit)
+    head = _head("RECOMMENDED", "rec", _game_txt(d), f"{HV.describe(p)} {amer(odds)}",
+                 f"at Kalshi · {units:g}u (${units * unit:,.2f})")
+    pk, pm_, pf = p.get("p_win_mkt"), p.get("p_model"), p.get("p_win", p.get("model_prob"))
+    tiles = ui.div(
+        _tile("Market split", f"{pk:.0%}" if pk is not None else "-", "full-match prices, split"),
+        _tile("Model alone", f"{pm_:.0%}" if pm_ is not None else "-", "its own expected goals"),
+        _tile("Blended", f"{pf:.0%}" if pf is not None else "-", "the chance used"),
+        _tile("Price needs", f"{1 / odds:.0%}", f"{amer(odds)} to break even"),
+        _tile("Edge", O.spct(p["edge"]), "expected profit per $1", tone="pos" if p["edge"] > 0 else "neg"),
+        class_="bs-tiles")
+    xm, xo = hv.get("xg_mkt"), hv.get("xg_model")
+    hn, an = team_meta(d, "home")["name"], team_meta(d, "away")["name"]
+    split = (f"Expected goals for the match: the market {hn} {xm[0]:.1f} - {xm[1]:.1f} {an}"
+             + (f", the model {xo[0]:.1f} - {xo[1]:.1f}" if xo else "") + f"; {HV.SHARE:.0%} of them in the first half."
+             if xm else "")
+    how = HV.how_to(p)
+    why = _sec("Why", ui.p(HV.why(d, p)), ui.p(split, class_="note") if split else None, ui.p(how) if how else None,
+               ui.p("Kalshi's own half price can't check itself, and Polymarket's and DraftKings' half prices can't be "
+                    "read, so the check is the exchanges' full-match prices split into halves.", class_="note"))
+    rules = _rules(slate.rule_list("soccer", p, slate.user_config()) + [(True, "At most one half bet a match")])
+    rc = records().get(("soccer", "half"))
+    rtxt = f"Soccer half bets so far: {_wl(rc)}, {rc['units']:+.2f}u at 1 unit each." if rc and rc.get("n") else ""
+    record = _sec("How bets like this have done", ui.p(rtxt) if rtxt else ui.p("None graded yet.", class_="note"))
+    return _sheet(sid, head, tiles, why, rules, _game_facts(d), record, open_js=open_js)
+
+
+def half_line(d, sid=None, nav=None):
+    """The game card's second line when Kalshi has a recommended half bet on the match (None otherwise). sid: its
+    sheet (tapping the line opens it); nav: the sheet's button to the game page."""
+    hv = d.get("halves") or {}
+    b = hv.get("best") if hv.get("pick") else None
+    if not b or d.get("started"):
+        return None
+    go = f", function () {{ {nav} }}" if nav else ""
+    tap = {"onclick": f"bmSheet('{sid}', event{go})", "title": "The numbers behind this bet"} if sid else {}
+    b = {**b, "home": d["home"], "away": d["away"]}
+    return ui.div(ui.span("HALF", class_="kchip rec"),
+                  ui.span(f"{HV.describe(b)} {amer(b['odds'])}", class_="bb"),
+                  ui.span(f"Kalshi · edge {O.spct(b['edge'])}", class_="bm"),
+                  ui.span("Why ›", class_="bwhy") if sid else None, class_="bline tap" if sid else "bline", **tap)
+
+
+def halves_section(d, unit):
+    """The game page's soccer half markets (Kalshi): the recommended half bet, if any, with its sheet, then each half's
+    chances against Kalshi's prices (folded away when there's no bet). None when Kalshi has no half prices."""
+    hv = d.get("halves") or {}
+    offers = hv.get("offers") or []
+    if not offers or d.get("started"):
+        return None
+    b = hv.get("best") if hv.get("pick") else None
+    hn, an = team_meta(d, "home")["name"], team_meta(d, "away")["name"]
+
+    def is_bet(o):
+        if b is None or o["market"] != b["market"] or str(o["selection"]) != str(b["selection"]):
+            return False
+        return (o.get("line") is None and b.get("line") is None) or (
+            o.get("line") is not None and b.get("line") is not None and abs(float(o["line"]) - float(b["line"])) < 1e-9)
+
+    def name(o):
+        s = str(o["selection"])
+        return f"{s.title()} {float(o['line']):g}" if HV.is_total(o["market"]) else {"H": hn, "D": "Draw", "A": an}.get(s, s)
+
+    def order(o):
+        if HV.is_total(o["market"]):
+            return 1, float(o["line"]), 0 if o["selection"] == "OVER" else 1
+        return 0, "HDA".index(str(o["selection"])) if str(o["selection"]) in "HDA" else 9, 0
+    tables = []
+    for h in HV.HALVES:
+        hs = sorted((o for o in offers if HV.half_of(o["market"]) == h), key=order)
+        if not hs:
+            continue
+        rows = [ui.tags.tr(ui.tags.td(name(o), " ", ui.span("BET", class_="kchip rec") if is_bet(o) else None),
+                           ui.tags.td(pct(o["p_win"]), ui.tags.small(f"market {pct(o['p_win_mkt'])} · model "
+                                                                     f"{pct(o['p_model'])}")),
+                           ui.tags.td(amer(o["odds"]), ui.tags.small(f"{'Yes' if o['contract'] == 'yes' else 'No'} "
+                                                                     f"{100 * o['price']:.0f}¢")),
+                           ui.tags.td(ev_span(o["edge"])), class_="hvbet" if is_bet(o) else None) for o in hs]
+        tables.append(ui.div(ui.div(HV.WORD[h].capitalize(), class_="barlabel"), ui.tags.table(
+            ui.tags.thead(ui.tags.tr(*[ui.tags.th(x) for x in ("Bet", "Chance", "Kalshi", "EV")])),
+            ui.tags.tbody(*rows), class_="bk")))
+    box = None
+    if b:
+        sid = sheet_id("h", engine.game_id(d))
+        try:  # never let the sheet break the game page
+            sheet = half_sheet(d, b, sid, unit)
+        except Exception:
+            sheet = None
+        b = {**b, "home": d["home"], "away": d["away"]}  # for the bet's words (an offer has no team names)
+        units = _half_units(b, unit)
+        box = ui.div(ui.div(ui.span("RECOMMENDED", class_="kchip rec"), " Half bet at Kalshi", class_="barlabel"),
+                     ui.div(f"{HV.describe(b)}  {amer(b['odds'])}", class_="b"),
+                     ui.div(f"{units:g}u (${units * unit:,.2f})  -  edge {O.spct(b['edge'])}"),
+                     ui.div(ui.tags.b("Why: "), HV.why(d, b), class_="why"),
+                     ui.div(HV.how_to(b), class_="note"),
+                     ui.tags.button("Full breakdown ›", type="button", class_="bs-open", onclick=f"bmSheet('{sid}')",
+                                    **{"aria-haspopup": "dialog"}) if sheet else None, sheet, class_="reco")
+    xm = hv.get("xg_mkt")
+    note = ui.div(("OddSea's chance is the exchanges' full-match prices split into halves (the market expects "
+                   f"{xm[0] + xm[1]:.1f} goals, {HV.SHARE:.0%} of them in the first half), with the model blended in as "
+                   "for the full match. " if xm else "") + "Kalshi's prices include its fee; an under is No on the over. "
+                  "Positive EV in green; a bet also has to pass the same rules as any other.", class_="note")
+    return ui.div(ui.h6("Halves (Kalshi)"), box,
+                  ui.tags.details(ui.tags.summary(f"Kalshi's half prices ({len(offers)})" + ("" if b else ": no bet")),
+                                  ui.div(*tables, class_="hcharts"), note, class_="hv-log", open=True if b else None),
+                  class_="sect")
+
+
 def card_sheet(p, gd, n, unit, open_js=None):
     """(sheet template, its id) for a Bets to take card (a recommended bet), or (None, '') when there's none."""
     sid = sheet_id("c", n, p.get("sport"), p.get("home"), p.get("away"))
     try:
         if p["market"] == "PROP":
             return prop_sheet(gd, {**p, "rec": True}, sid, unit, open_js), sid
+        if HV.is_half(p["market"]):  # a soccer half bet: its own sheet (not the game's main bet)
+            return (half_sheet(gd, p, sid, unit, open_js), sid) if gd else (None, "")
         return (game_sheet(gd, sid, unit, open_js), sid) if gd else (None, "")
     except Exception:
         return None, ""
@@ -1237,6 +1369,12 @@ def list_sheets(items, unit, nav_for):
             out.append(game_sheet(d, sheet_id("l", engine.game_id(d)), unit, open_js=nav_for(i, d)))
         except Exception:
             pass
+        hv = d.get("halves") or {}
+        if hv.get("pick") and hv.get("best") and not d.get("started"):  # its half bet's line opens this one
+            try:
+                out.append(half_sheet(d, hv["best"], sheet_id("lh", engine.game_id(d)), unit, open_js=nav_for(i, d)))
+            except Exception:
+                pass
     return [t for t in out if t is not None]
 
 
@@ -1893,8 +2031,13 @@ def soccer_detail(d, unit):
                                  f"over {pct(oa['p_mkt'])}); the model (market-anchored ratings) says "
                                  f"{pct(oa.get('p_model'))}.", class_="note"),
             class_="sect")
-    return ui.div(BACK, detail_header(d), head, reco_box(d, unit), bars, sim_section(d), t1, t2, t3, extra,
-                  soccer_props_board(d), avail, note, class_="detail")
+    try:  # the half markets (Kalshi): right under the main bet when one is a bet, else after the other markets
+        hs = halves_section(d, unit)
+    except Exception:
+        hs = None
+    hpick = bool((d.get("halves") or {}).get("pick"))
+    return ui.div(BACK, detail_header(d), head, reco_box(d, unit), hs if hpick else None, bars, sim_section(d), t1, t2,
+                  t3, extra, None if hpick else hs, soccer_props_board(d), avail, note, class_="detail")
 
 
 SOCCER_PROP_TABS = [("goal", "Goals"), ("assist", "Assists"), ("soa", "Goal or assist"), ("shots", "Shots"),
@@ -2392,7 +2535,7 @@ def server(input, output, session):
             units = p.get("units") or p["stake"] / unit
             gid = f"{p['sport']}|{p['home']}|{p['away']}"
             gd = next((x for x in r.games if engine.game_id(x) == gid), None)
-            prop = p["market"] == "PROP"
+            prop, half = p["market"] == "PROP", HV.is_half(p["market"])
             wtxt = PR.why(p) if prop else (why_text(gd, p, "rec") if gd else "")
             src = "exchanges" if prop else "model"
             sheet, tap, hint = card_tap(p, gd, n_, unit, (f"bmActive({gidx[gid]}); " if gid in gidx else "")
@@ -2400,12 +2543,14 @@ def server(input, output, session):
             cards.append(ui.div(
                 ui.div(ui.span(f"{COMP_NAMES.get(p['comp'], p['comp'])} - {pd.Timestamp(p['game_date']):%a %d %b}"),
                        " ", ui.span("PLAYER PROP", class_="badge-old") if prop else None,
+                       ui.span("HALF", class_="badge-old") if half else None,
                        " ", ui.span("NEW", class_="badge-new") if is_new else ui.span("tracked", class_="badge-old"),
                        class_="gtop"),
                 ui.div(match, style="margin-top:6px;font-weight:600"),
                 ui.div(ui.tags.b("Prediction: "), pred_text(gd), class_="note") if gd and not prop else None,
                 ui.div(engine.describe_bet(p), class_="bet"),
-                ui.div(f"{amer(p['odds'])} at {BOOKS.get(p['book'], p['book'])}{venue_price(p)}"),
+                ui.div(f"{amer(p['odds'])} at {BOOKS.get(p['book'], p['book'])}" + ("" if half else venue_price(p))),
+                ui.div(HV.how_to(p), class_="note") if half else None,
                 ui.div(ttxt, class_="note") if ttxt else None,
                 ui.div(prices_line(gd, p), class_="note") if gd and prices_line(gd, p) else None,
                 ui.div(f"{units:g}u  -  ${units * unit:,.2f}", class_="stake"),

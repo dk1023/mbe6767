@@ -269,7 +269,8 @@ often as you like during and after games.
 
 **Stakes:** 1 unit = $10 by default (change it in Settings). Each bet is sized by quarter-Kelly and
 rounded to the nearest half unit, from 0.5u to 3u. Player props use half that Kelly fraction, from 0.5u to
-1u (below). Leans get the minimum 0.5u; least-bad bets show no stake.
+1u (below). Soccer half bets are capped at 1u while their record is new. Leans get the minimum 0.5u;
+least-bad bets show no stake.
 
 `run.bat` and `picks.bat` still work if you prefer the text version. Settings live in
 **`config.json`**: unit, bankroll, minimum edge, leagues, and the two optional API keys below.
@@ -454,6 +455,38 @@ short price.
   fee, can almost never beat the other's by your minimum edge, on any line. DraftKings is where prices drift.
 - **Player props** at Polymarket are covered in the next section. Kalshi's own prop prices can't pass the
   check against Kalshi, so Kalshi isn't a place to bet props.
+
+### Soccer halves at Kalshi
+
+Kalshi prices who wins each half and the goals in each half: the first and second half in the Premier League,
+La Liga, Serie A and the Champions League, the first half only in the Europa League. The markets open about two
+days before kickoff. Polymarket US has no half markets, and DraftKings' can't be read.
+
+- **How a half is priced.** Each team's expected goals for the match are split between the halves: 44.1% in the
+  first half, the share of goals scored before half-time in over 21,000 matches (football-data, 16 leagues,
+  2023–27). Each half is a grid of independent Poisson scores. Second halves have slightly more goals than that
+  says, so their over/under chances get a small fitted correction; their results don't need one.
+- **Checked on past matches.** On 5,860 top-five-league matches priced from their closing odds, first halves came
+  out 34.0% home / 40.2% draw / 25.8% away against 34.0 / 40.0 / 26.0% that happened. The goal lines were as close.
+- **The three chances, as for full-match bets.** The market's chance is the exchanges' full-match prices (Kalshi's
+  and Polymarket's result and over/under 2.5, no vig) turned into expected goals and split. The model's chance is
+  its own expected goals split the same way. The blend pools the two at the usual weight.
+- **When it's a bet.** A Kalshi half price, fee included, is recommended only when it passes the same rules as any
+  other bet: the edge clears your minimum both blended and against the market alone, no longshots, and a real gap
+  over the break-even. At most one half bet a match. Leans and least-bad bets stay on the full-match markets.
+- **Stakes.** Quarter-Kelly like other bets, but capped at 1u while the half record is new (props had the same
+  cap when they started).
+- **What to expect: few bets.** Kalshi's half prices mostly sit within a cent or two of this split (checked on the
+  Dec 29 2026 Premier League matches), so after the fee real gaps are rare. Every half price still goes into the
+  price log, graded against Kalshi's own closing half prices, so the evidence builds either way.
+- **Buying it.** The card says which contract: "Yes on Chelsea winning the 1st half", or for an under, "No on over
+  1.5 goals in the 2nd half", and the most to pay per contract.
+- **Grading.** From ESPN's match summary, which gives the goals in each half (the scoreboard feed doesn't). A match
+  that went to extra time grades the second half on the 90 minutes. A result is used only when the halves add up
+  to the final score.
+- **Where they show.** A "HALF" line on the game card and a "Halves (Kalshi)" section on the game page, with each
+  half's chances against Kalshi's prices. Recommended half bets appear under Bets to take, count in the Pick
+  tracker, and have their own section on the Results page, outside the one-bet-a-game records.
 
 ### Player props (NFL)
 

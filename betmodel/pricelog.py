@@ -14,13 +14,13 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from . import db, odds as O
+from . import db, halves as HV, odds as O
 from .odds_api import BETTABLE  # the sportsbooks you can bet at
 EDGE_BUCKETS = [(-9, 0, "below 0"), (0, .01, "0 to 1%"), (.01, .02, "1 to 2%"), (.02, .03, "2 to 3%"),
                 (.03, .05, "3 to 5%"), (.05, 9, "5% and up")]
 HOUR_BUCKETS = [(-1, 3, "under 3 h"), (3, 12, "3 to 12 h"), (12, 48, "12 to 48 h"), (48, 1e6, "2+ days")]
 MARKETS = {"SPREAD": "NFL spread", "TOTAL": "NFL total", "ML": "NFL moneyline", "1X2": "Soccer result",
-           "OU25": "Soccer goal totals"}
+           "OU25": "Soccer goal totals", **HV.LABEL}  # + the soccer halves (Kalshi)
 
 
 def frame() -> pd.DataFrame:
@@ -189,6 +189,22 @@ def _kalshi_chances(x, km, ko):
         if p is None:
             return None
         return (p, 0.0, 1 - p) if sel == "OVER" else (1 - p, 0.0, p)
+    if HV.is_half(x.market):  # soccer halves: Kalshi's own half markets (same event code as the match)
+        pre, h = HV.series_prefix(km.s_game), HV.half_of(x.market)
+        if not pre:
+            return None
+        if not HV.is_total(x.market) and sel in ("H", "D", "A"):
+            s = f"{pre}{h}"
+            ps = [F.close_mid(s, f"{s}-{km.code}-{k}", ko) for k in (km.home_k, "TIE", km.away_k)]
+            if any(p is None for p in ps) or sum(ps) <= 0:
+                return None
+            p = ps["HDA".index(sel)] / sum(ps)
+            return (p, 0.0, 1 - p)
+        if HV.is_total(x.market) and line is not None and sel in ("OVER", "UNDER"):
+            p = ladder_p(f"{pre}{h}TOTAL", km.code, line)
+            if p is None:
+                return None
+            return (p, 0.0, 1 - p) if sel == "OVER" else (1 - p, 0.0, p)
     return None
 
 

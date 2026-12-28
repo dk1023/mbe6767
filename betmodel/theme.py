@@ -1090,6 +1090,11 @@ table.bk tr[data-bp]:hover td, tr[data-tap]:hover td, .spboard tbody tr:hover td
 .ph-tip b { font-size: .86rem; margin-right: 6px; }
 .ph-log { margin-top: 10px; }
 .ph-log summary { cursor: pointer; font-size: .8rem; font-weight: 700; color: var(--ink-2); }
+.hv-log { margin-top: 10px; }
+.hv-log summary { cursor: pointer; font-size: .8rem; font-weight: 700; color: var(--ink-2); }
+.hv-log summary:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.hv-log .hcharts { margin-top: 4px; }
+table.bk tr.hvbet td { background: var(--good-soft); }
 .ph-log table { margin-top: 8px; }
 .ph-log td:nth-child(2) { max-width: 9.5em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ph-log td.ok { color: var(--good-ink); font-weight: 800; } .ph-log td.no { color: var(--muted); font-weight: 800; }

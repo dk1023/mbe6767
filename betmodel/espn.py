@@ -138,6 +138,44 @@ def scoreboard(comp: str, days: int = 4, dates: list | None = None) -> list[dict
     return out
 
 
+def half_goals(comp: str, eid) -> tuple | None:
+    """(((home, away) 1st half, (home, away) 2nd half), (home, away) final) for a finished soccer match, from ESPN's
+    match summary (the scoreboard feed has no goals by half; the summary's header does), or None: not final, no
+    goals by half, or halves that don't account for every goal. After extra time, the 2nd half is the 90 minutes'
+    second half (the halves plus both extra-time periods must make the score). Kept for good once found."""
+    if not eid or comp == "NFL" or comp not in LEAGUES:
+        return None
+    key = f"espn:halves1:{eid}"
+    hit = db.cache_get(key, 24 * 400)
+    if hit is not None:
+        h = hit["h"]
+        return ((h[0][0], h[0][1]), (h[1][0], h[1][1])), (hit["s"][0], hit["s"][1])
+    req = urllib.request.Request(f"{BASE}/{LEAGUES[comp]}/summary?event={eid}",
+                                 headers={"User-Agent": "Mozilla/5.0 (betmodel)"})
+    js = json.loads(urllib.request.urlopen(req, timeout=20).read())
+    c = ((js.get("header") or {}).get("competitions") or [{}])[0]
+    st = (c.get("status") or {}).get("type") or {}
+    if not st.get("completed") or OFF_WORDS.search(" ".join(str(st.get(k) or "") for k in ("name", "description"))):
+        return None
+    sides = {t.get("homeAway"): t for t in c.get("competitors") or []}
+    try:
+        ls = {s: [int(float(x.get("displayValue", x.get("value")))) for x in sides[s].get("linescores") or []]
+              for s in ("home", "away")}
+        score = tuple(int(float(sides[s]["score"])) for s in ("home", "away"))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    extra = any(x in str(st.get("name") or "").upper() for x in ("_AET", "_PEN"))
+    need = 4 if extra else 2  # the periods that must add up to the score
+    if min(len(ls["home"]), len(ls["away"])) < need or min(ls["home"] + ls["away"]) < 0:
+        return None
+    if sum(ls["home"][:need]) != score[0] or sum(ls["away"][:need]) != score[1]:
+        return None
+    out = ((ls["home"][0], ls["away"][0]), (ls["home"][1], ls["away"][1]))
+    fin = (sum(ls["home"][:2]), sum(ls["away"][:2]))  # the 90 minutes' score (bets settle on it)
+    db.cache_put(key, {"h": out, "s": fin})
+    return out, fin
+
+
 def _safe_dk(c: dict):
     try:  # an odd odds block must never cost us the scores
         return draftkings(c)

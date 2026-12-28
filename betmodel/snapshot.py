@@ -579,17 +579,19 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
         match = f"{p['away']} @ {p['home']}" if p["sport"] == "nfl" else f"{p['home']} v {p['away']}"
         gi = idx.get(f"{p['sport']}|{p['home']}|{p['away']}")
         gd = games[gi] if gi is not None else None
-        prop = p["market"] == "PROP"
+        prop, half = p["market"] == "PROP", A.HV.is_half(p["market"])
         wtxt = A.PR.why(p) if prop else (A.why_text(gd, p, "rec") if gd else "")
         sheet, tap, hint = A.card_tap(p, gd, n, unit, f"openGame({gi})" if gi is not None else None)
         cards.append(tags.div(
             tags.div(f"{A.COMP_NAMES.get(p['comp'], p['comp'])} - {pd.Timestamp(p['game_date']):%a %d %b}",
-                     " ", tags.span("PLAYER PROP", class_="badge-old") if prop else None, class_="gtop"),
+                     " ", tags.span("PLAYER PROP", class_="badge-old") if prop else None,
+                     tags.span("HALF", class_="badge-old") if half else None, class_="gtop"),
             tags.div(match, style="margin-top:6px;font-weight:600"),
             tags.div(tags.b("Prediction: "), A.pred_text(gd), class_="note", style="margin-top:4px")
             if gd and not prop else None,
             tags.div(engine.describe_bet(p), class_="bet"),
-            tags.div(f"{A.amer(p['odds'])} at {A.BOOKS.get(p['book'], p['book'])}{A.venue_price(p)}"),
+            tags.div(f"{A.amer(p['odds'])} at {A.BOOKS.get(p['book'], p['book'])}" + ("" if half else A.venue_price(p))),
+            tags.div(A.HV.how_to(p), class_="note") if half else None,
             tags.div(A.prices_line(gd, p), class_="note") if gd and A.prices_line(gd, p) else None,
             tags.div(f"{units:g}u  -  ${units * unit:,.2f}", class_="stake"),
             tags.div(tags.b("Why: "), wtxt, class_="why") if wtxt else None,

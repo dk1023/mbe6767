@@ -39,12 +39,37 @@ MAX_GAP = 0.04   # widest bid/ask (dollars on a $1 contract) for an exchange pri
 CACHE_H = 0.05   # 3 minutes
 KALSHI_FEE = 0.07  # Kalshi's taker fee: 0.07 x contracts x price x (1 - price), rounded up to the cent per order
 EXCHANGES = {"kalshi_buy": "kalshi", "polymarket_buy": "polymarket"}  # place to bet -> its mid-price book
+# Kalshi's half markets (halves.py): '{prefix}1H' / '{prefix}2H' (who wins the half: TIE or a team code, as in the
+# game-winner series) and '{prefix}1HTOTAL' / '{prefix}2HTOTAL' (goals in the half, by floor_strike). The event code
+# after the dash is the game-winner event's. Kalshi lists only the first half for the Europa League.
+HALF_PREFIX = {"EPL": "KXEPL", "LALIGA": "KXLALIGA", "SERIEA": "KXSERIEA", "UCL": "KXUCL", "UEL": "KXUEL"}
+HALF_LISTED = {"UEL": ("1H",)}
 
 
-def _get(url: str):
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (oddsea)"})
-    with urllib.request.urlopen(req, timeout=25) as r:
-        return json.loads(r.read())
+def half_series(comp: str) -> list[tuple[str, str, str]]:
+    """[(half, result series, goals series)] that Kalshi lists for a soccer competition ([] for others)."""
+    pre = HALF_PREFIX.get(comp)
+    return [(h, f"{pre}{h}", f"{pre}{h}TOTAL") for h in HALF_LISTED.get(comp, ("1H", "2H"))] if pre else []
+
+
+def _get(url: str, tries: int = 3):
+    """GET a JSON reply. Kalshi answers bursts with HTTP 429 (too many requests): that's waited out and tried again
+    at most twice (its Retry-After if it gives one, up to 10 s); any other error is raised at once."""
+    import time
+    import urllib.error
+    for k in range(tries):
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (oddsea)"})
+        try:
+            with urllib.request.urlopen(req, timeout=25) as r:
+                return json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code != 429 or k == tries - 1:
+                raise
+            try:
+                wait = min(float(e.headers.get("Retry-After")), 10.0)
+            except (TypeError, ValueError, AttributeError):
+                wait = 1.5 * (k + 1)
+            time.sleep(max(wait, 0.5))
 
 
 def kalshi_markets(series: str) -> list[dict]:
@@ -70,7 +95,8 @@ def warm(comps: list[str], workers: int = 8) -> None:
     """Fetch every Kalshi series these competitions use at the same time (a run's later lookups then come from
     the 3-minute cache instead of one request after another)."""
     from concurrent.futures import ThreadPoolExecutor
-    series = [s for c in comps for s in SERIES.get(c, ()) if s]
+    series = ([s for c in comps for s in SERIES.get(c, ()) if s] +
+              [s for c in comps for _, rs, ts in half_series(c) for s in (rs, ts)])
 
     def one(s):
         try:
@@ -314,7 +340,31 @@ def kalshi_soccer(comp: str, resolve) -> dict:
                 oo, ou = buy_odds(a, cf), buy_odds(1 - b, cf)
                 if oo and ou:
                     r["totals_buy"] = {"OVER": (2.5, oo), "UNDER": (2.5, ou)}
+    try:  # the half markets: an extra, so a problem here never costs the full-match prices
+        _kalshi_halves(comp, bycode)
+    except Exception as e:
+        print(f"  ! Kalshi half markets {comp}: {e}")
     return out
+
+
+def _kalshi_halves(comp: str, bycode: dict) -> None:
+    """Adds rec['halves'] = {'1H': {'res': {H/D/A: (bid, ask)}, 'tot': {line: (bid, ask)}}, '2H': ...} to each game
+    Kalshi prices a half of (tight quotes only, as every Kalshi price here: _ba)."""
+    for half, rs, ts in half_series(comp):
+        for m in kalshi_markets(rs):
+            r = bycode.get(_code(m))
+            q = _ba(m)
+            if r is None or q is None:
+                continue
+            k, sfx = r["kalshi"], _suffix(m)
+            sel = "D" if sfx == "TIE" else "H" if sfx == k["home_k"] else "A" if sfx == k["away_k"] else None
+            if sel:
+                r.setdefault("halves", {}).setdefault(half, {}).setdefault("res", {})[sel] = q
+        for m in kalshi_markets(ts):
+            r, q, fs = bycode.get(_code(m)), _ba(m), m.get("floor_strike")
+            if r is None or q is None or fs is None:
+                continue
+            r.setdefault("halves", {}).setdefault(half, {}).setdefault("tot", {})[round(float(fs), 1)] = q
 
 
 UNMATCHED: dict = {}  # comp -> exchange-only games left out on the last prices() call (for the run notes)
@@ -409,6 +459,8 @@ def prices(comp: str, resolve, days: int = 3, known: dict | None = None) -> dict
         if k.get("ladder"):
             rec.setdefault("ladder", {})["kalshi"] = k["ladder"]
         rec["kalshi"] = k.get("kalshi")
+        if k.get("halves"):
+            rec["halves"] = k["halves"]  # Kalshi's half-market quotes (halves.py)
     try:  # Polymarket US: joins the games already listed (its team codes never create a game on their own)
         from . import polymarket as PM
         ps = PM.nfl() if comp == "NFL" else PM.soccer(comp, resolve)

@@ -134,6 +134,10 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         from . import freeodds
         if un := freeodds.unmatched_note():
             notes.append(un)
+        nh = [d for d in details[n0:] if d.get("halves")]
+        if nh:
+            notes.append(f"Half markets: Kalshi prices the halves of {len(nh)} match(es); "
+                         f"{sum(1 for d in nh if d['halves'].get('pick'))} half bet(s) recommended")
     except Exception as e:  # one bad price must not stop the whole run: keep the last run's soccer games instead
         import traceback
         traceback.print_exc()
@@ -659,4 +663,7 @@ def describe_bet(p: dict) -> str:
         return f"{s.title()} {line:g} points"
     if m == "ML":
         return f"{s} moneyline"
+    from . import halves
+    if halves.is_half(m):  # 'Chelsea to win the 1st half', 'Over 1.5 goals in the 2nd half'
+        return halves.describe(p)
     return f"{m} {s}"

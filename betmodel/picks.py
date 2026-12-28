@@ -12,11 +12,12 @@ import re
 import numpy as np
 import pandas as pd
 
-from . import db, odds as O
+from . import db, halves as HV, odds as O
 
 
 LEAN_SOURCES = ("lean", "leastbad")   # tracked separately; never mixed into the main pick record
 LEAN_UNITS = 0.5
+PCT_MARKETS = ("1X2", "OU25", "ML", *HV.MARKETS)  # markets whose CLV is a percent (spreads / totals: points)
 
 
 def log(cands: list[dict], games: list[dict] | None = None) -> list[dict]:
@@ -250,7 +251,7 @@ def summary(d: pd.DataFrame) -> dict:
     s = d[d["status"].isin(["won", "lost", "push"])] if len(d) else d
     out = {"n": len(d), "open": int((d["status"] == "open").sum()) if len(d) else 0, "settled": len(s)}
     if len(s):
-        c = s.loc[s["market"].isin(["1X2", "OU25", "ML"]), "clv"].dropna()
+        c = s.loc[s["market"].isin(list(PCT_MARKETS)), "clv"].dropna()
         pts = s.loc[s["market"].isin(["SPREAD", "TOTAL"]), "clv"].dropna()
         out.update(record=f"{(s.status == 'won').sum()}-{(s.status == 'lost').sum()}-{(s.status == 'push').sum()}",
                    pnl=float(s["pnl"].sum()), staked=float(s["stake"].sum()),
@@ -264,8 +265,8 @@ def _pnl(status, stake, odds):
     return {"won": stake * (odds - 1), "lost": -stake, "push": 0.0, "void": 0.0}[status]
 
 
-def _espn_soccer_result(p, espn_games):
-    """Final score from ESPN (available minutes after full time, before football-data updates)."""
+def _espn_soccer_game(p, espn_games):
+    """ESPN's record of a pick's soccer match once it shows it final (by names and date), or None."""
     from .data_soccer import norm_name
     if not espn_games:
         return None
@@ -276,11 +277,39 @@ def _espn_soccer_result(p, espn_games):
             continue
         hn, an = norm_name(e["home_name"]), norm_name(e["away_name"])
         if (norm_name(p.home) in hn or hn in norm_name(p.home)) and (norm_name(p.away) in an or an in norm_name(p.away)):
-            try:
-                return int(e["home_score"]), int(e["away_score"])
-            except (TypeError, ValueError):
-                return None
+            return e
     return None
+
+
+def _espn_soccer_result(p, espn_games):
+    """Final score from ESPN (available minutes after full time, before football-data updates)."""
+    e = _espn_soccer_game(p, espn_games)
+    if e is None:
+        return None
+    try:
+        return int(e["home_score"]), int(e["away_score"])
+    except (TypeError, ValueError):
+        return None
+
+
+def _half_scores(p, espn_index=None, espn_games=None):
+    """(((home, away) 1st half, (home, away) 2nd half), (home, away) final) for a half-market bet, from ESPN's match
+    summary once the match is final (espn.half_goals), or None. The match's ESPN id comes from this run's games, else
+    from the saved predictions (a match drops out of ESPN's list 36 hours after kickoff)."""
+    from . import espn
+    from .props_soccer import _espn_id
+    e = (espn_index or {}).get((p.sport, p.home, p.away))
+    if e is not None and e.get("state") != "post":
+        return None  # under way, postponed or shown as over too soon: wait
+    e = e or _espn_soccer_game(p, espn_games)
+    eid, comp = (e or {}).get("espn_id") or _espn_id(p), (e or {}).get("comp") or getattr(p, "comp", None)
+    if not eid or not comp:
+        return None
+    try:
+        return espn.half_goals(comp, eid)
+    except Exception as ex:  # a failed request: tried again on the next run
+        print(f"  ! ESPN goals by half for pick #{getattr(p, 'id', '?')}: {ex}")
+        return None
 
 
 def _backfill_clv(soccer_df, nfl_games):
@@ -320,9 +349,16 @@ def _goal_line(p) -> float:
         return 2.5
 
 
-def _grade_from_score(p, hs, as_):
-    """Grade any pick from a final score alone (no closing-line value yet)."""
+def _grade_from_score(p, hs, as_, halves=None):
+    """Grade any pick from a final score alone (no closing-line value yet). halves: ((home, away) 1st half,
+    (home, away) 2nd half), which a half-market bet needs (None leaves it for later)."""
     if p.sport == "soccer":
+        if HV.is_half(p.market):
+            st = HV.grade(p.market, str(p.selection), p.line, halves) if halves else None
+            if st is None:
+                return None
+            hh, ha = halves[0] if HV.half_of(p.market) == "1H" else halves[1]
+            return (st, f"{hs}-{as_} ({HV.WORD[HV.half_of(p.market)]} {hh}-{ha})", None, None, None)
         if p.market == "1X2":
             out = "H" if hs > as_ else "D" if hs == as_ else "A"
             return ("won" if p.selection == out else "lost", f"{hs}-{as_}", None, None, None)
@@ -457,7 +493,11 @@ def settle(soccer_df: pd.DataFrame | None = None, nfl_games: pd.DataFrame | None
             res = _settle_soccer(p, soccer_df)
         elif p.sport == "nfl" and nfl_games is not None:
             res = _settle_nfl(p, nfl_games)
-        if res is None:
+        if res is None and HV.is_half(p.market):  # soccer halves: ESPN's goals in each half
+            got = _half_scores(p, espn_index, espn_games)
+            if got:
+                res = _grade_from_score(p, *got[1], halves=got[0])
+        elif res is None:
             sc = _final_from_index(p, espn_index)
             if sc is None and p.sport == "soccer":
                 sc = _espn_soccer_result(p, espn_games)
@@ -473,7 +513,7 @@ def settle(soccer_df: pd.DataFrame | None = None, nfl_games: pd.DataFrame | None
         db.update_pick(p.id, status=status, score=score, close_odds=close_odds, close_line=close_line, clv=clv,
                        pnl=round(pnl, 2), settled_at=db.now())
         msgs.append(f"{status:<6} #{p.id} {p.home} v {p.away} {p.market} {p.selection} @ {p.odds:.2f}  "
-                    f"{score}  P/L {pnl:+.2f}" + (f"  CLV {clv:+.1%}" if clv is not None and p.market in ("1X2", "OU25", "ML")
+                    f"{score}  P/L {pnl:+.2f}" + (f"  CLV {clv:+.1%}" if clv is not None and p.market in PCT_MARKETS
                                                    else f"  CLV {clv:+.1f} pts" if clv is not None else ""))
     return msgs
 
@@ -558,7 +598,7 @@ def report(last: int = 15) -> str:
     if len(s):
         def summ(g):
             staked = g["stake"].sum()
-            pct_mk = g["market"].isin(["1X2", "OU25", "ML"])
+            pct_mk = g["market"].isin(list(PCT_MARKETS))
             return pd.Series({
                 "bets": len(g), "W-L-P": f"{(g.status == 'won').sum()}-{(g.status == 'lost').sum()}-{(g.status == 'push').sum()}",
                 "staked": round(staked, 2), "profit": round(g["pnl"].sum(), 2),
