@@ -30,7 +30,6 @@ import json
 import os
 import shutil
 import sqlite3
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -312,10 +311,11 @@ def _ensure_release(rp: str, tk: str) -> dict:
 
 
 def _assets(rel: dict | None, prefix: str) -> list[dict]:
-    """The release's files starting with prefix, newest first (their names carry the UTC time)."""
+    """The release's files starting with prefix, newest first: by when GitHub received them (which an uploader can't
+    set), then by name (names carry the UTC time). A file can't jump the queue by its name alone."""
     a = [x for x in (rel or {}).get("assets") or []
          if x.get("name", "").startswith(prefix + "-") and x.get("state", "uploaded") == "uploaded"]
-    return sorted(a, key=lambda x: x["name"], reverse=True)
+    return sorted(a, key=lambda x: (x.get("created_at") or "", x["name"]), reverse=True)
 
 
 def _upload(rel: dict, path: Path, tk: str) -> dict:
@@ -453,6 +453,22 @@ def _scan(blobs: dict[str, bytes], bits: list[str]) -> None:
         for b in bits:
             if b.encode() in data:
                 raise RuntimeError(f"{name} contains part of one of your saved keys, so nothing was uploaded")
+
+
+# shapes of common access keys, saved on this PC or not (GitHub, Stripe, Plaid-style webhook secrets, AWS, Slack,
+# private-key files): code that is about to become public is checked for them too
+KEY_SHAPES = {"a GitHub key": rb"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{50,})",
+              "a payment key": rb"\b(?:sk|rk)_live_[A-Za-z0-9]{16,}", "a webhook secret": rb"\bwhsec_[A-Za-z0-9+/=]{20,}",
+              "an AWS key": rb"\bAKIA[0-9A-Z]{16}\b", "a Slack token": rb"\bxox[abprs]-[A-Za-z0-9-]{10,}",
+              "a private key": rb"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"}
+
+
+def _scan_shapes(blobs: dict[str, bytes]) -> None:
+    import re
+    for name, data in blobs.items():
+        for what, pat in KEY_SHAPES.items():
+            if re.search(pat, data):
+                raise RuntimeError(f"{name} looks like it contains {what}, so nothing was uploaded")
 
 
 def export_state(dest: Path, bits: list[str] = ()) -> Path:
@@ -644,21 +660,23 @@ def plan(kind: str, event: str = "") -> dict:
 
 
 def _keepalive() -> None:
-    """GitHub pauses a public repo's schedule after 60 days without a commit; add an empty one after 45."""
+    """GitHub pauses a public repo's schedule after 60 days without a commit; add an empty one after 45. Made through
+    GitHub's API with the run's own key (the checkout keeps no key on disk), on the branch this run belongs to."""
     if not in_actions():
         return
+    rp, tk = repo(), token()
+    if not (rp and tk):
+        return
     try:
-        out = subprocess.run(["git", "log", "-1", "--format=%ct"], cwd=ROOT, capture_output=True, text=True,
-                             timeout=30).stdout.strip()
-        if not out or time.time() - int(out) < 45 * 86400:
+        br = _branch(rp, tk)
+        head = _gh("GET", f"/repos/{rp}/commits/{br}", tk)
+        last = datetime.fromisoformat(head["commit"]["committer"]["date"].replace("Z", "+00:00"))
+        if datetime.now(timezone.utc) - last < timedelta(days=45):
             return
-        who = {"GIT_AUTHOR_NAME": "OddSea", "GIT_COMMITTER_NAME": "OddSea",
-               "GIT_AUTHOR_EMAIL": "41898282+github-actions[bot]@users.noreply.github.com",
-               "GIT_COMMITTER_EMAIL": "41898282+github-actions[bot]@users.noreply.github.com"}
-        subprocess.run(["git", "commit", "--allow-empty", "-m",
-                        "Keep OddSea's schedule on (GitHub pauses it after 60 days without a commit)"],
-                       cwd=ROOT, env={**os.environ, **who}, check=True, capture_output=True, timeout=60)
-        subprocess.run(["git", "push"], cwd=ROOT, check=True, capture_output=True, timeout=120)
+        commit = _gh("POST", f"/repos/{rp}/git/commits", tk,
+                     {"message": "Keep OddSea's schedule on (GitHub pauses it after 60 days without a commit)",
+                      "tree": head["commit"]["tree"]["sha"], "parents": [head["sha"]]})
+        _gh("PATCH", f"/repos/{rp}/git/refs/heads/{br}", tk, {"sha": commit["sha"]})
         print("Added a keep-alive commit")
     except Exception as e:
         print(f"  ! keep-alive commit failed: {e}")
@@ -1124,6 +1142,7 @@ def setup(dry_run: bool = False, start: bool = True, force: bool = False) -> Non
     bits = _secret_bits()
     files = code_files()
     _scan(files, bits)
+    _scan_shapes(files)
     print(f"Code: {len(files)} files ({sum(map(len, files.values())) / 1e6:.1f} MB), checked: none of your keys are in them")
     td = Path(tempfile.mkdtemp(prefix="oddsea-setup-"))
     try:
@@ -1172,6 +1191,7 @@ def push_code(message: str = "Update OddSea") -> str:
     rp, tk = repo(), token()
     files = code_files()
     _scan(files, _secret_bits())
+    _scan_shapes(files)
     sha = _commit_files(rp, tk, _branch(rp, tk), files, message)
     return f"Code uploaded ({sha[:7]}); the next run on GitHub uses it." if sha else "GitHub already has this code."
 

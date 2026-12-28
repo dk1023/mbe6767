@@ -201,8 +201,8 @@ class LiveState:
 def current(update: bool = True) -> LiveState | None:
     """Player ratings as of today (cached per day) plus the history needed to value a lineup.
     update=True first adds any newly finished matches from FotMob (current season only)."""
-    import pickle
     from . import players as P
+    from . import safepickle
     eff = load_effects()
     if not eff:
         return None
@@ -218,14 +218,14 @@ def current(update: bool = True) -> LiveState | None:
     pr = None
     if CACHE.exists():
         try:
-            c = pickle.loads(CACHE.read_bytes())
+            c = safepickle.load(CACHE)  # can come from a download: only the expected types load
             if c["as_of"] == today and c["n"] == len(m):
                 pr = c["pr"]
         except Exception:
             pr = None
     if pr is None:
         pr = rate(m, a, s, today + pd.Timedelta(days=1))
-        CACHE.write_bytes(pickle.dumps({"as_of": today, "n": len(m), "pr": pr}))
+        safepickle.dump({"as_of": today, "n": len(m), "pr": pr}, CACHE)
     return LiveState(pr, a, team_history(a, m), eff)
 
 
