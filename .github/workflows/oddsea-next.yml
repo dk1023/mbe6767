@@ -2,20 +2,22 @@
 # model run that finds a kickoff within 6 hours starts this one: it waits (18 minutes by default), then starts the
 # next model run, which starts this again while games are near. Only the newest one waits (a newer one replaces
 # it), so there is never more than one in line, and any other model run in the meantime just restarts the wait.
+# The inputs reach the shell only through environment variables, and the wait must be a whole number of minutes
+# (1-30), so nothing typed into the form can run as a command.
 name: OddSea next run
 
 on:
   workflow_dispatch:
     inputs:
       wait:
-        description: Minutes to wait before the next model run
+        description: Minutes to wait before the next model run (1-30)
         default: "18"
 
 permissions:
   actions: write               # start the model run
 
-concurrency:
-  group: oddsea-next
+concurrency:                   # main keeps its old group name; another branch waits in a line of its own
+  group: ${{ github.ref_name == 'main' && 'oddsea-next' || format('oddsea-next-{0}', github.ref_name) }}
   cancel-in-progress: true
 
 jobs:
@@ -25,8 +27,18 @@ jobs:
     timeout-minutes: 40
     steps:
       - name: Wait
-        run: sleep $(( ${{ inputs.wait || '18' }} * 60 ))
+        env:
+          WAIT: ${{ inputs.wait }}
+        run: |
+          case "$WAIT" in
+            ''|*[!0-9]*) echo "wait '$WAIT' is not a whole number of minutes: using 18"; WAIT=18 ;;
+          esac
+          WAIT=$(( 10#$WAIT ))       # base 10, so a leading zero ('08') isn't read as octal
+          if [ "$WAIT" -lt 1 ] || [ "$WAIT" -gt 30 ]; then echo "wait $WAIT is outside 1-30: using 18"; WAIT=18; fi
+          sleep $(( WAIT * 60 ))
       - name: Start the model run
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh workflow run oddsea.yml --repo "${{ github.repository }}" --ref "${{ github.ref_name }}" -f kind=run
+          REPO: ${{ github.repository }}
+          REF: ${{ github.ref_name }}
+        run: gh workflow run oddsea.yml --repo "$REPO" --ref "$REF" -f kind=run

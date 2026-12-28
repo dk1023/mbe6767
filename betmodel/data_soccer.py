@@ -384,3 +384,20 @@ def resolve_team(name: str, teams: list[str]) -> str:
                 print(f"  (matched '{name}' -> '{by_norm[c[0]]}', similarity {r0:.2f})")
             return by_norm[c[0]]
     raise SystemExit(f"Unknown team '{name}'.")
+
+
+def comp_teams(df: pd.DataFrame, comp: str, teams, days: int = 330, extra=()) -> list[str]:
+    """The model's teams that play in `comp`: every team in its matches over the last `days` days (from the results
+    data) plus `extra` (the fixture list's names). A live name is resolved against these alone, so it can't land on
+    a same-sounding club in another league (Nov 2026: Kalshi names matched across all 23 leagues made four games
+    that were on no fixture list). All teams if fewer than 8 turn up (a competition the data doesn't cover)."""
+    tset = set(teams)
+    try:
+        cut = pd.Timestamp.today().normalize() - pd.Timedelta(days=days)
+        d = df[(df["comp"] == comp) & (pd.to_datetime(df["date"], errors="coerce") >= cut)]
+        names = set(d["home"].dropna()) | set(d["away"].dropna())
+    except (KeyError, TypeError, ValueError):
+        names = set()
+    names |= {x for x in extra if isinstance(x, str)}
+    out = sorted(names & tset)
+    return out if len(out) >= 8 else sorted(tset)

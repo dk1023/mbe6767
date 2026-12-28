@@ -7,3 +7,7 @@ logs/
 __pycache__/
 *.pyc
 picks_export.csv
+.hypothesis/
+.pytest_cache/
+audit/
+dev/

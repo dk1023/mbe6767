@@ -95,13 +95,14 @@ def _ok(x):
     return x.size > 0 and np.all(np.isfinite(x)) and np.all(x > 1)
 
 
-def live_prices(comp: str, resolve, cfg: dict) -> dict:
+def live_prices(comp: str, resolve, cfg: dict, known: dict | None = None) -> dict:
     """Live prices for a competition. Free by default (DraftKings via ESPN + Kalshi as the sharp price, no keys,
-    no credits); set "odds_source": "odds_api" in config.json to use The Odds API instead."""
+    no credits); set "odds_source": "odds_api" in config.json to use The Odds API instead. known: the fixture
+    list's games, {(home, away): (kickoff, source, estimate?)}, which an exchange-only game must match."""
     if (cfg or {}).get("odds_source", "free") == "odds_api":
         return odds_api.prices(comp, resolve)
     from . import freeodds
-    return freeodds.prices(comp, resolve, days=int((cfg or {}).get("soccer_days", 3)))
+    return freeodds.prices(comp, resolve, days=int((cfg or {}).get("soccer_days", 3)), known=known)
 
 
 def pick_rules(cfg: dict) -> dict:
@@ -234,30 +235,40 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
 
     now_utc = pd.Timestamp.now(tz="UTC").tz_localize(None)
 
-    def add(date, comp, h, a, neutral=False, kickoff_utc=None):
-        if kickoff_utc is not None and pd.notna(kickoff_utc) and kickoff_utc < now_utc:
+    def add(date, comp, h, a, neutral=False, kickoff_utc=None, src=None, est=False):
+        """The game, created if it's one of the model's teams within the window. Its kickoff: a real time replaces an
+        estimate and a later real time replaces an earlier one (ESPN's comes last), but an estimate (a default time,
+        an exchange's rough time) never replaces a real one, and only a real time that has passed drops the game."""
+        known = kickoff_utc is not None and pd.notna(kickoff_utc)
+        if known and not est and kickoff_utc < now_utc:
             return None  # already started
         if h in m.teams and a in m.teams and now - pd.Timedelta(days=1) <= date <= horizon:
             games.setdefault((h, a), {"date": date, "comp": comp, "neutral": neutral, "book": {}, "sharp": {},
-                                      "kickoff": kickoff_utc, "books1x2": {}, "booksou": {}})
+                                      "kickoff": None, "kickoff_src": None, "kickoff_est": True,
+                                      "books1x2": {}, "booksou": {}})
         g_ = games.get((h, a))
-        if g_ is not None and kickoff_utc is not None and pd.notna(kickoff_utc):
-            g_["kickoff"] = kickoff_utc
+        if g_ is not None and known and (not est or g_.get("kickoff") is None or g_.get("kickoff_est")):
+            g_["kickoff"], g_["kickoff_src"], g_["kickoff_est"] = kickoff_utc, src, bool(est)
         return g_
 
     # fixture list + UK prices from football-data
+    fx_names: dict = {}  # comp -> the fixture list's team names (they help say which clubs a competition has)
     try:
         raw = ds._get("https://www.football-data.co.uk/fixtures.csv", ds.DATA_DIR / "fixtures.csv", 3)
         fx = pd.read_csv(io.BytesIO(raw), encoding="utf-8-sig")
         inv = {v: k for k, v in ds.MAIN_LEAGUES.items()}
         fx["comp"] = fx["Div"].map(inv)
         fx["date"] = pd.to_datetime(fx["Date"], dayfirst=True)
-        # kickoff times are UK local time
-        ko = pd.to_datetime(fx["Date"] + " " + fx.get("Time", pd.Series("12:00", index=fx.index)).fillna("12:00"),
+        # kickoff times are UK local time; a missing time gets noon on the day, marked as an estimate
+        tm = fx["Time"] if "Time" in fx else pd.Series(np.nan, index=fx.index)
+        fx["ko_est"] = tm.isna() | (tm.astype(str).str.strip() == "")
+        ko = pd.to_datetime(fx["Date"] + " " + tm.where(~fx["ko_est"], "12:00").astype(str),
                             dayfirst=True, errors="coerce")
         fx["ko_utc"] = ko.dt.tz_localize("Europe/London", ambiguous="NaT", nonexistent="NaT").dt.tz_convert(None)
         for r in fx[fx["comp"].isin(comps)].to_dict("records"):
-            g = add(r["date"], r["comp"], r["HomeTeam"], r["AwayTeam"], kickoff_utc=r["ko_utc"])
+            fx_names.setdefault(r["comp"], set()).update(x for x in (r["HomeTeam"], r["AwayTeam"]) if isinstance(x, str))
+            g = add(r["date"], r["comp"], r["HomeTeam"], r["AwayTeam"], kickoff_utc=r["ko_utc"],
+                    src="default" if r["ko_est"] else "fixtures", est=bool(r["ko_est"]))
             if not g:
                 continue
             for name, cols in [("PaddyPower", ("PPH", "PPD", "PPA")), ("Bet365", ("B365H", "B365D", "B365A")),
@@ -288,19 +299,26 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
     # UEFA fixtures
     up = df[df["comp"].isin(comps) & df["hg"].isna() & df["comp"].isin(["UCL", "UEL", "UECL"])]
     for r in up.itertuples():  # fixturedownload times are UTC
-        add(r.date, r.comp, r.home, r.away, bool(r.neutral), kickoff_utc=r.date)
-    # DraftKings + a sharp price (free: ESPN + Kalshi; or The Odds API): overrides the UK proxies when present
+        add(r.date, r.comp, r.home, r.away, bool(r.neutral), kickoff_utc=r.date, src="fixturedownload")
+    # DraftKings + a sharp price (free: ESPN + Kalshi; or The Odds API): overrides the UK proxies when present.
+    # Live names are matched only among the competition's own clubs, and an exchange-only game must be on ESPN or
+    # the fixture list (freeodds.prices)
     for comp in comps:
+        teams_c = ds.comp_teams(df, comp, m.teams, extra=fx_names.get(comp, ()))
+        known = {k: (g_["kickoff"], g_.get("kickoff_src"), g_.get("kickoff_est"))
+                 for k, g_ in games.items() if g_["comp"] == comp and g_.get("kickoff") is not None}
         try:
-            pr = live_prices(comp, lambda n: ds.resolve_team(n, m.teams), cfg)
+            pr = live_prices(comp, lambda n, t=teams_c: ds.resolve_team(n, t), cfg, known)
         except Exception as e:
             print(f"  ! live odds {comp}: {e}")
             continue
         for (h, a), rec in pr.items():
-            if rec["date"] < now_utc:
+            est = bool(rec.get("date_est"))
+            if not est and rec["date"] < now_utc:
                 games.pop((h, a), None)
                 continue
-            g = add(rec["date"], comp, h, a, kickoff_utc=rec["date"]) or games.get((h, a))
+            g = add(rec["date"], comp, h, a, kickoff_utc=rec["date"], src=rec.get("date_src") or "odds_api",
+                    est=est) or games.get((h, a))
             if not g:
                 continue
             # live books replace the UK proxies on the game page
@@ -434,10 +452,13 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                               "stake": _stake(best["model_prob"], best["odds"], cfg),
                               "units": units_for(best["model_prob"], best["odds"], cfg), "source": "auto"})
         ko = g.get("kickoff")
-        if g.get("kalshi") and ko is not None and pd.notna(ko):  # which Kalshi markets this game is
+        # which Kalshi markets this game is, and which Polymarket event, with the kickoff their closing prices are
+        # taken at: never an estimated one (a game whose time is only a guess waits for ESPN's)
+        ko_real = ko is not None and pd.notna(ko) and not g.get("kickoff_est")
+        if g.get("kalshi") and ko_real:
             kalshi_rows.append({"sport": "soccer", "game_date": g["date"].strftime("%Y-%m-%d"), "home": h, "away": a,
                                 "kickoff": str(pd.Timestamp(ko)), **g["kalshi"]})
-        if g.get("pm") and ko is not None and pd.notna(ko):  # ...and which Polymarket event
+        if g.get("pm") and ko_real:
             pm_rows.append({"sport": "soccer", "game_date": g["date"].strftime("%Y-%m-%d"), "home": h, "away": a,
                             "kickoff": str(pd.Timestamp(ko)), **g["pm"]})
         if ko is None or pd.isna(ko) or pd.Timestamp(ko) > now_utc:  # price log: every book's pre-game prices
@@ -465,7 +486,9 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
             ab = av.absences if av else {}
             details.append({
                 "sport": "soccer", "comp": g["comp"], "home": h, "away": a, "date": g["date"],
-                "kickoff": g.get("kickoff"), "xg": (mk_model.lh, mk_model.la), "mult": (mh, ma),
+                "kickoff": g.get("kickoff"), "kickoff_src": g.get("kickoff_src"),
+                "kickoff_est": bool(g.get("kickoff_est")) or g.get("kickoff") is None,
+                "xg": (mk_model.lh, mk_model.la), "mult": (mh, ma),
                 "p_model": list(map(float, p_model)), "p_fair": list(map(float, p)),
                 "po_model": float(po_model), "po_fair": float(po),
                 "sharp_1x2": O.devig(g["sharp"]["1X2"], "shin").tolist() if "1X2" in g["sharp"] else None,
@@ -518,10 +541,11 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
     rows, cands, price_rows, kalshi_rows, pm_rows = [], [], [], [], []
     from . import weather
     for r in games.itertuples():
+        ko_src, ko_est = "nflverse", False
         try:  # nflverse kickoff times are US Eastern
             ko = pd.Timestamp(f"{r.gameday} {r.gametime}").tz_localize("America/New_York").tz_convert(None)
-        except Exception:
-            ko = pd.Timestamp(r.gameday) + pd.Timedelta(hours=17)
+        except Exception:  # no time yet (a game still to be flexed): noon Eastern stands in, as an estimate
+            ko, ko_src, ko_est = pd.Timestamp(r.gameday) + pd.Timedelta(hours=17), "default", True
         roof = getattr(r, "roof", None)
         precip = snow = None
         if pd.notna(getattr(r, "wind", np.nan)):  # already played: observed conditions
@@ -617,7 +641,7 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         wx_min = float(pr.get("weather_min_pts") or 0.0)
         k_adj = t_bet if pr.get("weather_edges") and abs(t_bet) >= max(wx_min, 0.5) and wx_due else 0.0
         td_k = m.total_dist(mkt_tau + k_adj) if pd.notna(mkt_tau) else None
-        started = ko < pd.Timestamp.now(tz="UTC").tz_localize(None)
+        started = not ko_est and ko < pd.Timestamp.now(tz="UTC").tz_localize(None)  # an estimate shows nothing
         upd = (lv or {}).get("updated") or {}
         sharp_bk = {k: odds_api.sharp(lv[k])[0] for k in ("spreads", "totals", "h2h")} if lv else {}
         md_m, td_m = m.margin_dist(mu), m.total_dist(tau + t_adj)  # the model's own numbers (exchange price checks)
@@ -673,10 +697,12 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
                     "_upd": upd.get((mk_key, book))}
 
         best = choose_best([e for e in (evaluate(*o) for o in offers) if e], "nfl", cfg)
-        if lv and lv.get("kalshi"):  # which Kalshi markets this game is (for its closing prices)
+        # which Kalshi markets this game is, and which Polymarket event, for its closing prices (taken at kickoff:
+        # never at an estimated one)
+        if lv and lv.get("kalshi") and not ko_est:
             kalshi_rows.append({"sport": "nfl", "game_date": str(r.gameday)[:10], "home": r.home_team,
                                 "away": r.away_team, "kickoff": str(ko), **lv["kalshi"]})
-        if lv and lv.get("pm"):  # ...and which Polymarket event
+        if lv and lv.get("pm") and not ko_est:
             pm_rows.append({"sport": "nfl", "game_date": str(r.gameday)[:10], "home": r.home_team,
                             "away": r.away_team, "kickoff": str(ko), **lv["pm"]})
         if lv and not started and pd.isna(r.result):  # price log: every book's pre-game prices
@@ -721,6 +747,7 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
         if details is not None:
             details.append(_nfl_detail(m, r, lv, mu, tau, mkt_mu, mkt_tau, mu_b, tau_b, md, td, hw, pm, ml_ref,
                                        ih, ia, inj_pts, best, ko, started, cfg))
+            details[-1]["kickoff_src"], details[-1]["kickoff_est"] = ko_src, ko_est
             details[-1]["weather"] = {"roof": roof if isinstance(roof, str) else "retractable/unknown",
                                       "wind": wind, "temp": temp, "precip": precip, "snow": snow,
                                       "turf": bool(sit.get("turf")), "pts": 2 * m.weather_points(roof, wind)}

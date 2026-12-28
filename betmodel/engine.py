@@ -40,6 +40,17 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     cfg = cfg or slate.user_config()
     tuned = slate.tuned()
     notes = []
+    try:  # one-time corrections of stored records (each runs once, lists what it changed, deletes nothing)
+        from . import repairs
+        if rn := repairs.note(repairs.stage1b()):
+            notes.append(rn)
+        # before this run's fit: older forecasts' calls are worked out under the shape they were shown with
+        if nb := repairs.issued_backfill():
+            notes.append(f"Stored the calls of {nb} earlier forecast(s), worked out once from their saved numbers "
+                         "(marked 'recomputed': calls weren't stored with forecasts before Dec 2026)")
+    except Exception as e:
+        notes.append(f"Record corrections failed on this run ({type(e).__name__}: {e}); they'll be tried again")
+    fit_as_of = pd.Timestamp(db.now())  # the fits see only what's known now (not the last scheduled game's date)
     if cfg.get("odds_source", "free") != "odds_api":  # Kalshi's and Polymarket's price lists, in the background
         import threading
         from . import freeodds, polymarket
@@ -48,7 +59,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         threading.Thread(target=polymarket.warm, args=(comps,), daemon=True).start()
     progress(0.04, "Loading NFL schedule, lines, QBs and injury reports")
     g = nfl.load_games()
-    nm = nfl.NFLModel(nfl.NFLParams(**tuned.get("nfl", {}).get("params", {}))).fit(g)
+    nm = nfl.NFLModel(nfl.NFLParams(**tuned.get("nfl", {}).get("params", {}))).fit(g, as_of=fit_as_of)
     try:  # the 100,000-game simulations match the model's own margin shape
         from . import simulate
         simulate.save_margin_shape(nm)
@@ -77,7 +88,8 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     progress(0.32, "Loading soccer results from 23 leagues + UEFA")
     df = ds.load_all(verbose=False)
     progress(0.45, "Fitting soccer ratings")
-    sm = SoccerModel(SoccerParams(**tuned.get("soccer", {}).get("params", {}))).fit(df)
+    sm = SoccerModel(SoccerParams(**tuned.get("soccer", {}).get("params", {}))).fit(df, as_of=fit_as_of)
+    ctm = {c: ds.comp_teams(df, c, sm.teams) for c in cfg["soccer_comps"]}  # each competition's own clubs
     details: list = []
     progress(0.63, "Pricing the NFL week: DraftKings, Kalshi and Polymarket vs the sharp price")
     try:
@@ -119,6 +131,9 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     try:
         srows, scands = slate.soccer_slate(sm, df, cfg["soccer_comps"], cfg["soccer_days"], av, cfg, details, lu_state)
         _stamp(details[n0:])
+        from . import freeodds
+        if un := freeodds.unmatched_note():
+            notes.append(un)
     except Exception as e:  # one bad price must not stop the whole run: keep the last run's soccer games instead
         import traceback
         traceback.print_exc()
@@ -147,7 +162,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         notes.append(f"Soccer player history failed on this run ({type(e).__name__}: {e})")
     try:  # soccer player props: like the NFL props, an extra that never costs the run its other bets
         from . import props_soccer
-        _attach_espn(details[n0:], espn_games, sm.teams)  # ESPN's match ids, for its lineups
+        _attach_espn(details[n0:], espn_games, sm.teams, ctm)  # ESPN's match ids, for its lineups
         spcands, spnotes = props_soccer.soccer_props(details[n0:], cfg, lambda nm: ds.resolve_team(nm, sm.teams))
         notes += spnotes
     except Exception as e:
@@ -161,7 +176,8 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         _player_seasons(details, sw)
     except Exception as e:
         print(f"  ! player seasons for the prop sheets: {e}")
-    _attach_espn(details, espn_games, sm.teams)
+    _attach_espn(details, espn_games, sm.teams, ctm)
+    notes += _reconcile_kickoffs(details)  # ESPN's kickoff times: no bet or forecast rests on a guessed one
     progress(0.90, "Grading finished picks")
     settled = picks.settle(df, g, espn_games, _espn_index(details))
     try:  # price log: grade earlier runs' prices against the closing line (free data only)
@@ -183,7 +199,7 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
         notes.append(f"Price log grading failed: {e}")
 
     recommended = sorted(ncands + scands + pcands + spcands, key=lambda c: c["game_date"])
-    new = picks.log(recommended) if log_picks else []
+    new = picks.log(recommended, details) if log_picks else []  # only on games shown not to have started
     if log_picks:
         try:
             n_lean = picks.log_leans(details, cfg)
@@ -195,11 +211,22 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
                                                    and pd.notna(d.get("kickoff")) else d["date"])),
                     notes + av.notes,
                     odds_api.remaining_credits() if cfg.get("odds_source", "free") == "odds_api" else None)
+    ran_utc = db.now_utc()  # when these forecasts are saved: a forecast counts only if that's before kickoff
+    saved: dict = {}
     for d in res.games:
         try:
-            db.save_prediction(_prediction_row(d, res.ran_at))
+            st = db.save_prediction(_prediction_row(d, res.ran_at, ran_utc))
+            saved[st] = saved.get(st, 0) + 1
         except Exception as e:
             print(f"  ! could not save prediction {d['home']} v {d['away']}: {e}")
+    if saved.get("refused"):
+        res.notes.append(f"{saved['refused']} game(s) got no saved forecast: first seen after kickoff, or kickoff "
+                         "time not known yet")
+    try:
+        if ns := refresh_stuck():
+            res.notes.append(f"ESPN: recorded how {ns} earlier game(s) ended after they had left the slate")
+    except Exception as e:
+        print(f"  ! games stuck short of a final: {e}")
     _save_last(res)
     if publish:
         progress(0.96, "Saving / publishing the snapshot page")
@@ -397,17 +424,25 @@ def _espn_index(details) -> dict:
     return {(d["sport"], d["home"], d["away"]): d["espn"] for d in details if d.get("espn")}
 
 
-def _prediction_row(d: dict, ran_at) -> dict:
+def _prediction_row(d: dict, ran_at, ran_utc=None, issue: bool = True) -> dict:
+    """The game's forecast row. predicted_at is the run's clock time (New York), predicted_utc the moment it was
+    saved (UTC): a forecast counts only if that's before a known kickoff. The score goes in only once ESPN shows the
+    game under way or over ('pre' and 'off' games show 0-0 or nothing, which isn't a score). With issue, the call
+    itself (results.issue) goes in too; a forecast already frozen at kickoff keeps the one it had."""
     e = d.get("espn") or {}
-    ko = d.get("kickoff")
+    ko = db._utc(d.get("kickoff"))
     row = {"sport": d["sport"], "comp": d["comp"], "game_date": pd.Timestamp(d["date"]).strftime("%Y-%m-%d"),
            "home": d["home"], "away": d["away"],
-           "kickoff": str(pd.Timestamp(ko)) if ko is not None and pd.notna(ko) else None,
-           "predicted_at": str(ran_at), "state": e.get("state"), "espn_id": e.get("espn_id")}
-    try:
-        row["home_score"], row["away_score"] = int(e.get("home_score")), int(e.get("away_score"))
-    except (TypeError, ValueError):
-        pass
+           "kickoff": None if ko is None else str(ko), "kickoff_src": d.get("kickoff_src"),
+           "kickoff_est": int(bool(d.get("kickoff_est")) or ko is None),
+           "predicted_at": str(ran_at),
+           "predicted_utc": None if ran_utc is None else pd.Timestamp(ran_utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+           "state": e.get("state"), "espn_id": e.get("espn_id")}
+    if e.get("state") in ("in", "post"):
+        try:
+            row["home_score"], row["away_score"] = int(e.get("home_score")), int(e.get("away_score"))
+        except (TypeError, ValueError):
+            pass
     if d["sport"] == "nfl":
         row.update(model_margin=d["mu_model"], market_margin=d.get("mu_market"), model_total=d["tau_model"],
                    market_total=d.get("tau_market"), p_home=d["win_model"], m_home=d.get("win_market"),
@@ -416,7 +451,60 @@ def _prediction_row(d: dict, ran_at) -> dict:
         pm, ps = d["p_model"], d.get("sharp_1x2") or [None] * 3
         row.update(p_home=pm[0], p_draw=pm[1], p_away=pm[2], m_home=ps[0], m_draw=ps[1], m_away=ps[2],
                    xg_home=d["xg"][0], xg_away=d["xg"][1], model_total=d["xg"][0] + d["xg"][1])
+    if issue:  # the call as issued, stored with it (records read it back as is: results.stored_prediction)
+        from . import results
+        try:
+            row.update(results.issue(row))
+        except Exception as ex:  # no stored call: the records work it out later and mark it 'recomputed'
+            print(f"  ! could not store the call for {d['home']} v {d['away']}: {type(ex).__name__}: {ex}")
     return row
+
+
+STUCK_DAYS_PER_RUN = 6  # ESPN scoreboards fetched per run for past games stuck short of a final
+
+
+def refresh_stuck(max_days: int = STUCK_DAYS_PER_RUN) -> int:
+    """Past games whose stored row isn't final (state missing, 'pre' or 'in' 5+ hours after kickoff), usually
+    because the game left the slate before ESPN showed it over. Their ESPN days (New York dates) are fetched again,
+    oldest first, at most max_days scoreboards a run and each day at most once a day, and the final score (or the
+    'off' state of a game not played to its end) is recorded, matched by ESPN id only. Returns rows updated."""
+    p = db.predictions()
+    if p.empty:
+        return 0
+    now = db.now_utc()
+    ko = p["kickoff"].map(db._utc)
+    stuck = p[(p["state"].isna() | p["state"].isin(["pre", "in"])) & p["espn_id"].notna() & ko.notna()].copy()
+    stuck["ko"] = ko[stuck.index]
+    stuck = stuck[(stuck["ko"] < now - pd.Timedelta(hours=5)) & (stuck["ko"] > now - pd.Timedelta(days=120))]
+    if stuck.empty:
+        return 0
+    stuck["day"] = [t.tz_localize("UTC").tz_convert(db.RUN_TZ).strftime("%Y%m%d") for t in stuck["ko"]]
+    dates: dict = {}
+    for r in stuck.sort_values("ko")[["comp", "day"]].drop_duplicates().itertuples():
+        if sum(map(len, dates.values())) >= max_days:
+            break
+        if db.cache_get(f"stuck:{r.comp}:{r.day}", 24) is None:  # tried in the last day: someone else's turn
+            dates.setdefault(r.comp, []).append(r.day)
+    by_id = {}
+    for comp, days in dates.items():
+        for day in days:
+            db.cache_put(f"stuck:{comp}:{day}", 1)
+        try:
+            by_id.update({str(g["espn_id"]): g for g in espn.scoreboard(comp, dates=days)})
+        except Exception as e:
+            print(f"  ! ESPN {comp} (games stuck short of a final): {e}")
+    n = 0
+    for r in stuck.itertuples():
+        g = by_id.get(str(r.espn_id).split(".")[0])
+        if not g or g.get("state") not in ("post", "off"):
+            continue
+        try:
+            hs, as_ = (int(g["home_score"]), int(g["away_score"])) if g["state"] == "post" else (None, None)
+        except (TypeError, ValueError):
+            continue
+        db.update_score(r.sport, r.home, r.away, r.game_date, hs, as_, g["state"])
+        n += 1
+    return n
 
 
 def refresh_scores(progress=lambda frac, msg: None, publish: bool | str = True) -> RunResult:
@@ -445,14 +533,18 @@ def refresh_scores(progress=lambda frac, msg: None, publish: bool | str = True) 
             d["espn"] = by_id[old["espn_id"]]
             updated += 1
             e = d["espn"]
-            try:
-                hs, as_ = int(e["home_score"]), int(e["away_score"])
+            try:  # a score only once the game is under way or over ('pre' / 'off' games show 0-0 or nothing)
+                hs, as_ = (int(e["home_score"]), int(e["away_score"])) if e.get("state") in ("in", "post") else (None, None)
             except (TypeError, ValueError):
                 hs = as_ = None
             db.update_score(d["sport"], d["home"], d["away"], pd.Timestamp(d["date"]).strftime("%Y-%m-%d"),
                             hs, as_, e.get("state"))
             if e.get("state") == "post" and d["sport"] == "nfl" and hs is not None:
                 d["final"] = f"{as_}-{hs}"
+    try:  # games that left the slate before ESPN showed them over
+        refresh_stuck()
+    except Exception as e:
+        print(f"  ! games stuck short of a final: {e}")
     progress(0.6, "Grading finished picks from ESPN finals")
     res.settled = picks.settle(None, None, fresh, _espn_index(res.games))
     try:  # closing-line value vs Kalshi's last pre-kickoff price (free) for games that have kicked off
@@ -488,20 +580,64 @@ def scores_signature(res) -> tuple:
                  for d in (res.games if res else []))
 
 
-def _attach_espn(details, espn_games, soccer_teams):
-    idx = {}
+def _attach_espn(details, espn_games, soccer_teams, comp_teams: dict | None = None):
+    """Each game's ESPN record (id, state, score, kickoff): the same teams, named within the game's own competition
+    (comp_teams: {comp: its clubs}, so a club is never matched to a same-sounding club elsewhere), on ESPN's listing
+    nearest the game's date and no more than a day from it. None when ESPN doesn't list it."""
+    idx: dict = {}
     for e in espn_games:
         if e["comp"] == "NFL":
-            idx[("nfl", e["home_name"], e["away_name"])] = e
-        else:
-            try:
-                h = ds.resolve_team(e["home_name"], soccer_teams)
-                a = ds.resolve_team(e["away_name"], soccer_teams)
-                idx[("soccer", h, a)] = e
-            except SystemExit:
-                pass
+            idx.setdefault(("nfl", e["home_name"], e["away_name"]), []).append(e)
+            continue
+        teams = (comp_teams or {}).get(e["comp"]) or soccer_teams
+        try:
+            h = ds.resolve_team(e["home_name"], teams)
+            a = ds.resolve_team(e["away_name"], teams)
+        except SystemExit:
+            continue
+        idx.setdefault(("soccer", h, a), []).append(e)
     for d in details:
-        d["espn"] = idx.get((d["sport"], d["home"], d["away"]))
+        try:
+            day = pd.Timestamp(d["date"]).normalize()
+        except (KeyError, TypeError, ValueError):
+            day = None
+        best = None
+        for e in idx.get((d["sport"], d["home"], d["away"]), []):
+            t = db._utc(e.get("date_utc"))
+            if t is None or day is None:
+                continue
+            gap = abs(t.normalize() - day)
+            if gap <= pd.Timedelta(days=1) and (best is None or gap < best[0]):
+                best = (gap, e)
+        d["espn"] = best[1] if best else None
+
+
+def _reconcile_kickoffs(details: list) -> list[str]:
+    """ESPN's kickoff is the game's kickoff: it replaces the fixture list's, nflverse's or an exchange's time (an
+    estimate, a default time, or one that moved). The stored rows for the game (the exchanges' closing-price times,
+    the price log's hours before kickoff) follow it (db.move_kickoff). Returns notes for times that moved."""
+    notes = []
+    for d in details:
+        t = db._utc((d.get("espn") or {}).get("date_utc"))
+        if t is None:
+            continue
+        old = db._utc(d.get("kickoff"))
+        was_est = bool(d.get("kickoff_est")) or old is None
+        moved = old is not None and abs(t - old) > pd.Timedelta(minutes=1)
+        if not (moved or was_est or d.get("kickoff_src") != "espn"):
+            continue
+        d["kickoff"], d["kickoff_src"], d["kickoff_est"] = t, "espn", False
+        if (moved or was_est) and d.get("priced_at") is not None:  # priced this run: before kickoff by ESPN's time?
+            d["pregame"] = pd.Timestamp(d["priced_at"]) < t
+        if moved and not was_est:
+            notes.append(f"{d['home']} v {d['away']}: kickoff moved from {old:%a %d %b %H:%M} to {t:%a %d %b %H:%M} "
+                         "UTC (ESPN); closing prices are taken at the new time")
+        if moved or was_est:
+            try:
+                db.move_kickoff(d["sport"], pd.Timestamp(d["date"]).strftime("%Y-%m-%d"), d["home"], d["away"], t)
+            except Exception as e:
+                print(f"  ! moving the kickoff of {d['home']} v {d['away']}: {e}")
+    return notes
 
 
 def describe_bet(p: dict) -> str:

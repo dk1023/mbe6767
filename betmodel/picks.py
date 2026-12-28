@@ -19,10 +19,18 @@ LEAN_SOURCES = ("lean", "leastbad")   # tracked separately; never mixed into the
 LEAN_UNITS = 0.5
 
 
-def log(cands: list[dict]) -> list[dict]:
+def log(cands: list[dict], games: list[dict] | None = None) -> list[dict]:
+    """Log a run's recommended bets. A bet is logged only on a game shown not to have started yet (kickoff_status
+    'pre'): its game from `games` when given, else the kickoff the bet itself carries. A bet whose game has started,
+    or whose kickoff time is unknown or only an estimate, is not logged: it couldn't be shown to come before the
+    game. Returns the bets logged."""
+    idx = {(d.get("sport"), d.get("home"), d.get("away")): d for d in games or []}
     new = []
     for c in cands:
-        if db.add_pick(c):
+        g = idx.get((c.get("sport"), c.get("home"), c.get("away"))) or c
+        if kickoff_status(g) != "pre":
+            continue
+        if db.add_pick(c, origin="run"):
             new.append(c)
     return new
 
@@ -185,15 +193,24 @@ def lean_picks(d: pd.DataFrame) -> pd.DataFrame:
     return d[d["source"].isin(LEAN_SOURCES)] if len(d) else d
 
 
-def _started(d: dict) -> bool:  # ('off': ESPN lists it as over but it wasn't played - postponed, say: no new bets)
-    if d.get("final") or d.get("started") or (d.get("espn") or {}).get("state") in ("in", "post", "off"):
-        return True
-    ko = d.get("kickoff")
-    if ko is not None and pd.notna(ko):
-        t = pd.Timestamp(ko)
-        t = t.tz_convert(None) if t.tzinfo is not None else t
-        return t <= pd.Timestamp.now(tz="UTC").tz_localize(None)
-    return False
+def kickoff_status(d: dict) -> str:
+    """'started': ESPN says it's under way or over ('off': listed as over but not played - postponed, say), or a
+    known kickoff time has passed. 'pre': a known kickoff time still to come. 'unknown': no kickoff time, or only an
+    estimate (a default time, an exchange's guess) that ESPN hasn't confirmed. New bets and leans need 'pre'."""
+    if d.get("final") or d.get("started") or (d.get("espn") or {}).get("state") in db.STARTED_STATES:
+        return "started"
+    ko = None if d.get("kickoff_est") else db._utc(d.get("kickoff"))
+    if ko is None:  # ESPN's own kickoff, when it lists the game
+        ko = db._utc((d.get("espn") or {}).get("date_utc"))
+    if ko is None:
+        return "unknown"
+    return "started" if ko <= db.now_utc() else "pre"
+
+
+def _started(d: dict) -> bool:
+    """True unless the game is shown not to have started (kickoff_status 'pre'): an unknown kickoff counts as
+    started here, so no bet or lean is ever logged on a game that may already be under way."""
+    return kickoff_status(d) != "pre"
 
 
 def log_leans(games: list[dict], cfg: dict) -> int:
@@ -209,8 +226,8 @@ def log_leans(games: list[dict], cfg: dict) -> int:
             if _started(d):
                 continue
             gd = pd.Timestamp(d["date"]).strftime("%Y-%m-%d")
-            con.execute(f"DELETE FROM picks WHERE status='open' AND sport=? AND game_date=? AND home=? AND away=? "
-                        f"AND source IN ({','.join('?' * len(LEAN_SOURCES))})",
+            con.execute(f"DELETE FROM picks WHERE status='open' AND quarantine IS NULL AND sport=? AND game_date=? "
+                        f"AND home=? AND away=? AND source IN ({','.join('?' * len(LEAN_SOURCES))})",
                         (d["sport"], gd, d["home"], d["away"], *LEAN_SOURCES))
             gb = game_bet(d)
             if gb is None or gb[0] == "auto":
@@ -221,46 +238,9 @@ def log_leans(games: list[dict], cfg: dict) -> int:
                     "book": b.get("book"), "model_prob": float(b["model_prob"]),
                     "fair_odds": 1 / max(float(b["model_prob"]), 1e-9), "edge": float(b["edge"]),
                     "stake": round(LEAN_UNITS * unit, 2), "source": src}
-            con.execute(f"INSERT OR REPLACE INTO picks (created_at, {', '.join(db.PICK_COLS)}) "
-                        f"VALUES (?, {', '.join('?' * len(db.PICK_COLS))})", [db.now(), *[vals[c] for c in db.PICK_COLS]])
-            n += 1
-    return n
-
-
-def backfill_leans(games: list[dict], ran_at, cfg: dict) -> int:
-    """Add the best bet for games in a saved run that had NOT started when the model ran but have no
-    tracked bet yet (e.g. games that finished before lean tracking existed). Uses the prices the model saw
-    before kickoff, so nothing is picked with hindsight."""
-    import datetime as _dt
-    unit = cfg.get("unit", 10)
-    ran_utc = pd.Timestamp(ran_at)
-    if ran_utc.tzinfo is None:
-        ran_utc = ran_utc.tz_localize(_dt.datetime.now().astimezone().tzinfo)
-    ran_utc = ran_utc.tz_convert("UTC").tz_localize(None)
-    existing = db.picks()
-    have = set(zip(existing["sport"], existing["game_date"], existing["home"], existing["away"])) if len(existing) else set()
-    n = 0
-    with db.connect() as con:
-        for d in games:
-            ko = d.get("kickoff")
-            if ko is None or pd.isna(ko):
-                continue
-            ko = pd.Timestamp(ko)
-            ko = ko.tz_convert("UTC").tz_localize(None) if ko.tzinfo is not None else ko
-            if ko <= ran_utc:
-                continue  # already under way when the model priced it: no honest pre-game bet
-            gd = pd.Timestamp(d["date"]).strftime("%Y-%m-%d")
-            gb = game_bet(d)
-            if (d["sport"], gd, d["home"], d["away"]) in have or gb is None or gb[0] == "auto":
-                continue
-            src, b = gb
-            vals = {"sport": d["sport"], "comp": d["comp"], "game_date": gd, "home": d["home"], "away": d["away"],
-                    "market": b["market"], "selection": b["selection"], "line": b.get("line"), "odds": float(b["odds"]),
-                    "book": b.get("book"), "model_prob": float(b["model_prob"]),
-                    "fair_odds": 1 / max(float(b["model_prob"]), 1e-9), "edge": float(b["edge"]),
-                    "stake": round(LEAN_UNITS * unit, 2), "source": src}
-            con.execute(f"INSERT OR IGNORE INTO picks (created_at, {', '.join(db.PICK_COLS)}) "
-                        f"VALUES (?, {', '.join('?' * len(db.PICK_COLS))})", [db.now(), *[vals[c] for c in db.PICK_COLS]])
+            con.execute(f"INSERT OR REPLACE INTO picks (created_at, {', '.join(db.PICK_COLS)}, origin) "
+                        f"VALUES (?, {', '.join('?' * len(db.PICK_COLS))}, 'run')",
+                        [db.now(), *[vals[c] for c in db.PICK_COLS]])
             n += 1
     return n
 
@@ -371,11 +351,22 @@ def _kickoffs() -> dict:
             "SELECT sport, game_date, home, away, kickoff FROM predictions WHERE kickoff IS NOT NULL")}
 
 
+def _latest_kickoff(game_date) -> pd.Timestamp | None:
+    """The latest a game dated game_date can kick off (UTC, naive): the end of that day in New York. Game dates are
+    New York (NFL) or UK (soccer) days, and every UK day ends before New York's does."""
+    try:
+        end = pd.Timestamp(str(game_date)[:10]) + pd.Timedelta(days=1)
+        return end.tz_localize(db.RUN_TZ).tz_convert("UTC").tz_localize(None)
+    except (TypeError, ValueError):
+        return None
+
+
 def _could_be_over(p, kickoffs: dict) -> bool:
-    """False while a pick's game can't have finished yet by its own kickoff time, whatever a feed says."""
+    """False while a pick's game can't have finished yet by its own kickoff time, whatever a feed says. With no
+    known kickoff, the latest the game could have kicked off on its date stands in for it."""
     from .espn import MIN_LENGTH
-    k = db._utc(kickoffs.get((p.sport, str(p.game_date)[:10], p.home, p.away)))
-    return k is None or pd.Timestamp.now(tz="UTC").tz_localize(None) >= k + MIN_LENGTH.get(p.sport, MIN_LENGTH["soccer"])
+    k = db._utc(kickoffs.get((p.sport, str(p.game_date)[:10], p.home, p.away))) or _latest_kickoff(p.game_date)
+    return k is not None and db.now_utc() >= k + MIN_LENGTH.get(p.sport, MIN_LENGTH["soccer"])
 
 
 def _score_pair(p) -> tuple[int, int] | None:

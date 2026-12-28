@@ -213,9 +213,15 @@ The **Results** tab (in the app and on the phone page) shows one bet per finishe
   model expects a close game)
 - **STAY AWAY** on a lean or least-bad game where the model and the market were far apart before
   kickoff (below). These count as not bet: they're in no record, profit or running total. Each row
-  still shows the bet it would have been and whether it would have hit, and a **Saved by staying
-  away** box adds up what betting them would have done, so the rule can be checked
-- a **prediction** column: the model's call with ✓ / ✗, and a "predictions right" record
+  still shows the bet it would have been and whether it would have hit, and their own row shows how
+  the skipped picks went, so the rule can be checked
+- every record on the page is a **paper record**: 1 unit on every tracked pick, placed or not (your
+  own bets are in the Pick tracker)
+- a **prediction** column: the blend's call as issued before kickoff, with ✓ / ✗ once ESPN shows the
+  confirmed final ("result pending" until then), and a "predictions right" record. The result's chance
+  and the likeliest exact score's own (much smaller) chance are shown separately. Calls marked * were
+  saved before calls were stored with forecasts (Dec 2026) and were worked out once, later, from the
+  forecast's saved numbers
 - **If you bet the prediction**: the bet the prediction points to in each market (the side it rates
   better than even: NFL winner on the moneyline, spread side, total side; soccer result and over/under
   2.5), at DraftKings' last price before kickoff, 1 unit each, with its profit and its CLV vs Kalshi's
@@ -365,7 +371,7 @@ the game, pushes included.
 (positive edge, below your minimum) and *least-bad* bets (every price is negative EV; the side the model
 dislikes least). They aren't expected to profit, so they're not in the Pick tracker: the Results page shows
 them for every finished game, with the price log under it. Stay-away games are logged the same way but count
-as not bet there: their own row and the "Saved by staying away" box show whether skipping them was right.
+as not bet there: their own row shows how the skipped picks went.
 
 Log a bet you actually placed:
 ```powershell

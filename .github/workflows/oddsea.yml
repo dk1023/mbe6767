@@ -9,6 +9,8 @@
 #                       (oddsea-next.yml), so prices stay fresh with the PC off
 # GitHub starts only some scheduled triggers (about 1 in 5 in Nov 2026), hence the many slots.
 # The data travels between runs as a file on the "oddsea-data" release; each run publishes the page to GitHub Pages.
+# Only the default branch (main) saves data, publishes the page or lines up the next run. A run started on any
+# other branch (to try a change) reads the newest data and builds the page, then stops: nothing is saved.
 name: OddSea
 
 on:
@@ -32,8 +34,8 @@ permissions:
   id-token: write              # (required by the Pages publish step)
   actions: write               # before kickoffs, line up the next model run (oddsea-next.yml)
 
-concurrency:
-  group: oddsea                # one run at a time; a new one waits for the current one
+concurrency:                   # one run at a time per branch; a new one waits for the current one
+  group: ${{ github.ref_name == 'main' && 'oddsea' || format('oddsea-{0}', github.ref_name) }}
   cancel-in-progress: false
 
 env:
@@ -102,7 +104,9 @@ jobs:
         id: model
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python -m betmodel.cloud job "${{ steps.plan.outputs.kind }}"
+          KIND: ${{ steps.plan.outputs.kind }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python -m betmodel.cloud job "$KIND"
 
       - name: Upload the page
         if: steps.model.outputs.deploy == 'true'

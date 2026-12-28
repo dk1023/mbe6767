@@ -122,6 +122,8 @@ def view(unit: float = 10.0, games=None, min_edge: dict | None = None):
         _prop_kpi(d, unit, kpi),
         class_="rkpis")
     intro = tags.div(
+        "A paper record: the model's recommended picks are logged here automatically at their stake, whether or not "
+        "they were placed, along with any bet you log yourself. "
         "Only bets that cleared your edge are tracked here: a price at DraftKings, Kalshi or Polymarket (fee included) "
         f"that beats the sharp price - the exchanges' mid prices, no vig - by at least {edge_txt}, with no veto from "
         "the model, no longshots and tight exchange quotes. NFL player props count too: the prop's price against "

@@ -54,7 +54,7 @@ def _soccer_model(args):
     from .soccer import SoccerModel, SoccerParams
     df = ds.load_all(verbose=not args.quiet)
     params = SoccerParams(**cfg().get("soccer", {}).get("params", {}))
-    return SoccerModel(params).fit(df), df
+    return SoccerModel(params).fit(df, as_of=pd.Timestamp.now().floor("min")), df  # what's known now
 
 
 def soccer_predict(args):
@@ -154,12 +154,13 @@ def soccer_fixtures(args):
     m, df = _soccer_model(args)
     comps = _soccer_comps(args.comp)
     av = si.load(df, m.teams, comps)
-    rows, cands = slate.soccer_slate(m, df, comps, args.days, av)
+    det: list = []  # the games, so a bet is logged only on a game shown not to have started
+    rows, cands = slate.soccer_slate(m, df, comps, args.days, av, None, det)
     _print_soccer_slate(rows)
     for n in av.notes:
         print("  note:", n)
     if args.log:
-        new = picks.log(cands)
+        new = picks.log(cands, det)
         print(f"\nLogged {len(new)} new pick(s) (min edge {slate.user_config()['min_edge']['soccer']:.0%}).")
 
 
@@ -191,7 +192,8 @@ def soccer_backtest(args):
 def _nfl_model(args):
     from . import nfl
     g = nfl.load_games()
-    return nfl.NFLModel(nfl.NFLParams(**cfg().get("nfl", {}).get("params", {}))).fit(g), g
+    return nfl.NFLModel(nfl.NFLParams(**cfg().get("nfl", {}).get("params", {}))).fit(
+        g, as_of=pd.Timestamp.now().floor("min")), g
 
 
 def _nfl_lines(m, mu, tau, spread=None, spread_odds=("-110", "-110"), total=None, tot_odds=("-110", "-110"),
@@ -277,10 +279,11 @@ def _print_nfl_slate(m, rows, sw):
 def nfl_week(args):
     from . import slate, picks
     m, g = _nfl_model(args)
-    rows, cands, sw = slate.nfl_slate(m, g, args.week)
+    det: list = []  # the games, so a bet is logged only on a game shown not to have started
+    rows, cands, sw = slate.nfl_slate(m, g, args.week, None, det)
     _print_nfl_slate(m, rows, sw)
     if args.log:
-        new = picks.log(cands)
+        new = picks.log(cands, det)
         print(f"\nLogged {len(new)} new pick(s) (min edge {slate.user_config()['min_edge']['nfl']:.0%}).")
 
 
@@ -359,18 +362,20 @@ def daily(args):
             print("  " + s)
     new_all = []
     if not args.soccer_only:
-        rows, cands, sw = slate.nfl_slate(nm, g, None, c)
+        det: list = []  # the games, so a bet is logged only on a game shown not to have started
+        rows, cands, sw = slate.nfl_slate(nm, g, None, c, det)
         _print_nfl_slate(nm, rows, sw)
-        new_all += picks.log(cands)
+        new_all += picks.log(cands, det)
     if not args.nfl_only:
         comps = c["soccer_comps"]
         av = si.load(df, sm.teams, comps)
         print(f"\nSOCCER next {c['soccer_days']} days ({', '.join(comps)})\n")
-        rows, cands = slate.soccer_slate(sm, df, comps, c["soccer_days"], av, c)
+        det = []
+        rows, cands = slate.soccer_slate(sm, df, comps, c["soccer_days"], av, c, det)
         _print_soccer_slate(rows)
         for n in av.notes:
             print("  note:", n)
-        new_all += picks.log(cands)
+        new_all += picks.log(cands, det)
     print("\nNEW PICKS LOGGED" if new_all else "\nNo new picks cleared the minimum edge "
           f"(soccer {c['min_edge']['soccer']:.0%}, NFL {c['min_edge']['nfl']:.0%}).")
     for p in new_all:
@@ -393,7 +398,7 @@ def picks_cmd(args):
         print("\n".join(msgs) or "Nothing to settle.")
     elif args.action == "export":
         out = Path(args.out)
-        db.picks().to_csv(out, index=False)
+        db.picks(include_quarantined=True).to_csv(out, index=False)  # everything, set-aside rows with their reason
         print(f"Wrote {out.resolve()}")
     elif args.action == "delete":
         db.delete_pick(args.id)
@@ -663,7 +668,8 @@ def pricelog_cmd(args):
     """Grade logged prices against the closing line (free data), then show which edges beat it."""
     from . import data_soccer as ds, nfl, pricelog, slate
     g = nfl.load_games()
-    nm = nfl.NFLModel(nfl.NFLParams(**slate.tuned().get("nfl", {}).get("params", {}))).fit(g)
+    nm = nfl.NFLModel(nfl.NFLParams(**slate.tuned().get("nfl", {}).get("params", {}))).fit(
+        g, as_of=pd.Timestamp.now().floor("min"))
     n = pricelog.grade(nm, g, ds.load_all(verbose=False))
     print(f"Graded {n:,} price(s) just now.\n")
     print(pricelog.text_report())

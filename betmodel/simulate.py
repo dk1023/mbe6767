@@ -20,6 +20,7 @@ local database, so each game is only simulated once.
 from __future__ import annotations
 
 import hashlib
+import json
 from functools import lru_cache
 
 import numpy as np
@@ -136,16 +137,41 @@ def _mode_near(codes, h, a, mask, eh: float, ea: float, w: float = 4.0):
     return _mode_where(codes, near) or _mode_where(codes, mask)
 
 
-@lru_cache(maxsize=4096)
 def nfl(mu: float, tau: float, p_home: float | None = None, key: str = "", n: int = N_SIMS) -> dict:
     """Simulate an NFL game n times. mu = the model's projected home margin (its fair spread), tau = expected
-    total, p_home = the model's home win probability (used only when the model's margin shape isn't saved yet)."""
+    total, p_home = the model's home win probability (used only when the model's margin shape isn't saved yet).
+    The whole fitted margin shape is part of the key (in memory and in the database), so a simulation made under
+    one shape is never reused under another."""
     shape = margin_shape()
-    tag = f"{shape['sd']:.3f}" if shape else "none"
+    tag = shape_tag(shape)
+    _SHAPES[tag] = shape
+    return _nfl_cached(mu, tau, p_home, key, n, tag)
+
+
+@lru_cache(maxsize=4096)
+def _nfl_cached(mu: float, tau: float, p_home, key: str, n: int, tag: str) -> dict:
+    shape = _SHAPES.get(tag)
     return _stored(f"sim:{VERSION}:nfl:{key}:{mu}:{tau}:{p_home}:{n}:{tag}", lambda: _nfl(mu, tau, p_home, key, n, shape))
 
 
+nfl.cache_clear = _nfl_cached.cache_clear  # as before, when nfl itself was the cached function
+_SHAPES: dict = {}  # shape_tag -> margin shape, for the cached function (its arguments must be hashable)
 VERSION = 3  # bump when the simulation changes, so saved results are redone
+
+
+def shape_tag(shape: dict | None) -> str:
+    """A fingerprint of the whole fitted margin shape: every key-number weight and the spread ('none' without one).
+    Two shapes with the same spread but different key numbers get different tags."""
+    if not shape:
+        return "none"
+    blob = json.dumps({"keys": sorted((int(k), round(float(w), 10)) for k, w in shape["keys"].items()),
+                       "sd": round(float(shape["sd"]), 10)}, separators=(",", ":"))
+    return hashlib.sha256(blob.encode()).hexdigest()[:16]
+
+
+def fingerprint() -> dict:
+    """What a simulated call depends on besides the game's own numbers (part of a stored forecast's issued_hash)."""
+    return {"sim_version": VERSION, "n_sims": N_SIMS, "nfl_shape": shape_tag(margin_shape())}
 
 
 def save_margin_shape(nm) -> None:

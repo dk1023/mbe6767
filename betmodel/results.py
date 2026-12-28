@@ -1,6 +1,8 @@
 """Model vs books vs what actually happened, for every finished game the model priced."""
 from __future__ import annotations
 
+from functools import lru_cache
+
 import numpy as np
 import pandas as pd
 
@@ -122,6 +124,8 @@ def predict_nfl(home, away, mu, tau, p_home=None, names=None, key: str = "") -> 
     h, a = (m[0], m[1]) if m else (int(round((tau + mu) / 2)), int(round((tau - mu) / 2)))
     wins = s["home_wins"] if res == "H" else s["away_wins"]
     return {"winner": winner, "result": res, "score": (h, a), "prob": wins / s["n"], "sim": s,
+            "who": nm.get(winner, winner), "score_text": f"{max(h, a)}-{min(h, a)}",
+            "score_prob": m[2] / s["n"] if m and len(m) > 2 else None,
             "text": f"{nm.get(winner, winner)} {max(h, a)}-{min(h, a)}"}
 
 
@@ -159,7 +163,10 @@ def blend_soccer(p3, m3):
     return [float(x) for x in pb], tuple(round(float(x), 4) for x in pb)
 
 
-def predict_soccer(home, away, p3, xg, names=None, rho: float = -0.05, key: str = "",
+SOCCER_RHO = -0.05  # the Dixon-Coles low-score correction the simulated scorelines use
+
+
+def predict_soccer(home, away, p3, xg, names=None, rho: float = SOCCER_RHO, key: str = "",
                    target: tuple | None = None) -> dict | None:
     """The call after simulating the match 100,000 times from the model's expected goals (simulate.soccer), its
     results matched to `target` (the model + market blend) when given: the result that came up most often
@@ -171,6 +178,7 @@ def predict_soccer(home, away, p3, xg, names=None, rho: float = -0.05, key: str 
     if xg is not None and all(x is not None and pd.notna(x) for x in xg):
         from . import simulate
         s = simulate.soccer(round(float(xg[0]), 3), round(float(xg[1]), 3), rho, f"{home}|{away}|{key}", target=target)
+    m = None
     if s:
         res = _call(s, "HDA"[int(np.argmax(p3))])
         m = {"H": s["mode_home"], "D": s["mode_draw"], "A": s["mode_away"]}[res]
@@ -184,7 +192,31 @@ def predict_soccer(home, away, p3, xg, names=None, rho: float = -0.05, key: str 
     if res == "A" and hg is not None:
         sc = f" {ag}-{hg}"  # winner's goals first
     return {"winner": {"H": home, "D": None, "A": away}[res], "result": res, "score": (hg, ag),
-            "prob": prob, "sim": s, "text": f"{who}{sc}"}
+            "prob": prob, "sim": s, "who": who, "score_text": sc.strip() or None,
+            "score_prob": m[2] / s["n"] if m and len(m) > 2 else None, "text": f"{who}{sc}"}
+
+
+def result_words(p: dict) -> str:
+    """'Leeds United to win' / 'Draw'."""
+    return "Draw" if p.get("result") == "D" else f"{p.get('who') or p.get('winner')} to win"
+
+
+def score_words(p: dict) -> str:
+    """'likeliest score 1-0 (12.7%)': one exact score, far less likely than the result it belongs to."""
+    if not p.get("score_text"):
+        return ""
+    sp = p.get("score_prob")
+    return f"likeliest score {p['score_text']}" + (f" ({sp:.1%})" if sp is not None else "")
+
+
+def pred_words(p: dict | None, with_prob: bool = True) -> str:
+    """'Leeds United to win 54% · likeliest score 1-0 (12.7%)': the result's chance and the exact score's own
+    chance, kept apart."""
+    if not p:
+        return "-"
+    out = result_words(p) + (f" {p['prob']:.0%}" if with_prob and p.get("prob") is not None else "")
+    sw = score_words(p) if with_prob else (f"likeliest score {p['score_text']}" if p.get("score_text") else "")
+    return out + (f" · {sw}" if sw else "")
 
 
 def prediction_hit(pred: dict | None, hs, as_) -> bool | None:
@@ -225,12 +257,14 @@ def best_bets(with_preds: bool = True) -> pd.DataFrame:
     d["u1"] = np.where(d["status"] == "won", d["odds"] - 1, np.where(d["status"] == "lost", -1.0, 0.0))
     p = db.pre_game(db.predictions())  # a prediction made after kickoff isn't a prediction
     cols = ["model_margin", "market_margin", "model_total", "market_total", "p_home", "p_draw", "p_away", "m_home",
-            "m_draw", "m_away", "xg_home", "xg_away", "home_score", "away_score", "total_adj"]
+            "m_draw", "m_away", "xg_home", "xg_away", "home_score", "away_score", "total_adj", "pred_state",
+            *[c for c in ISSUED_COLS if c not in ("issued_hash", "model_version")]]
     if len(p):
-        d = d.merge(p[["sport", "home", "away", "game_date", "kickoff", *cols]],
+        p = p.rename(columns={"state": "pred_state"})
+        d = d.merge(p[["sport", "home", "away", "game_date", "kickoff", *[c for c in cols if c in p]]],
                     on=["sport", "home", "away", "game_date"], how="left")
-    else:
-        for c in cols:
+    for c in cols:
+        if c not in d:
             d[c] = np.nan
     d = d.sort_values(["game_date", "id"]).reset_index(drop=True)
     d["stay_away"] = np.array([_stay_away(r) for r in d.itertuples()], dtype=bool)
@@ -238,14 +272,13 @@ def best_bets(with_preds: bool = True) -> pd.DataFrame:
         return d
     preds, hits, mhits = [], [], []
     for r in d.itertuples():
-        hs, as_ = r.home_score, r.away_score
-        if (pd.isna(hs) or pd.isna(as_)) and isinstance(r.score, str):  # fall back to the graded score text
-            hs, as_ = _parse_score(r.sport, r.score)
+        hs, as_ = confirmed_final(r)  # a pre-game 0-0 or a mid-game score never grades a prediction
         graded = r.status in ("won", "lost", "push")
-        pr = row_prediction(r)
+        pr = stored_prediction(r)
         preds.append(pr)
         hits.append(prediction_hit(pr, hs, as_) if graded else None)
-        mhits.append(prediction_hit(row_prediction(r, blend=False), hs, as_) if graded else None)
+        mc = stored_model_call(r) if graded else None
+        mhits.append(prediction_hit({"result": mc}, hs, as_) if mc else None)
     d["pred"], d["pred_hit"], d["pred_model_hit"] = preds, hits, mhits
     return d
 
@@ -303,7 +336,8 @@ def prediction_bets() -> pd.DataFrame:
     from . import picks as PK
     with db.connect() as con:
         o = pd.read_sql_query("SELECT snap_at, sport, comp, game_date, home, away, market, selection, line, odds, "
-                              "p_fair, kclv FROM odds WHERE book='draftkings' AND hrs > 0 AND p_fair IS NOT NULL", con)
+                              "p_fair, kclv FROM odds WHERE book='draftkings' AND hrs > 0 AND p_fair IS NOT NULL "
+                              "AND quarantine IS NULL", con)
     if o.empty:
         return o
     o = o[(o["market"] != "OU25") | o["line"].isna() | (o["line"].round(2) == 2.5)]  # the 2.5 goal line only
@@ -356,10 +390,164 @@ def row_prediction(r, blend: bool = True) -> dict | None:
     return predict_soccer(r.home, r.away, p3, [r.xg_home, r.xg_away], key=key, target=target)
 
 
+# ------------------------------------------------------------------ the forecast as issued (stored with the game)
+ISSUED_COLS = ("call", "call_text", "call_prob", "call_score", "score_prob", "mcall", "b_home", "b_draw", "b_away",
+               "b_margin", "b_total", "issued", "issued_hash", "model_version")
+_ROW_FIELDS = ("sport", "home", "away", "game_date", "model_margin", "market_margin", "model_total", "market_total",
+               "p_home", "p_draw", "p_away", "m_home", "m_draw", "m_away", "xg_home", "xg_away", "total_adj")
+# the code and settings that turn a game's inputs into its forecast
+MODEL_FILES = ("nfl.py", "soccer.py", "simulate.py", "odds.py", "situations.py", "lineup.py", "nfl_injuries.py",
+               "soccer_injuries.py", "weather.py", "slate.py", "results.py", "tuned.json", "lineup_effects.json")
+
+
+@lru_cache(maxsize=1)
+def model_version() -> str:
+    """'m-' + 12 hex characters: a fingerprint of MODEL_FILES. Line endings don't count, so the PC and GitHub agree
+    on the same code."""
+    import hashlib
+    from pathlib import Path
+    h = hashlib.sha256()
+    for name in MODEL_FILES:
+        f = Path(__file__).parent / name
+        h.update(name.encode() + b"\0" + (f.read_bytes().replace(b"\r\n", b"\n") if f.exists() else b"-") + b"\0")
+    return "m-" + h.hexdigest()[:12]
+
+
+def issued_hash(sport: str) -> str:
+    """A fingerprint of the parameters a sport's call was made under: the blend weights, the simulation's version,
+    size and (NFL) fitted margin shape, the soccer low-score correction, and the model version."""
+    import hashlib
+    import json
+    from . import simulate
+    ws, wt, wsoc = blend_weights()
+    fp = simulate.fingerprint()
+    blob = ({"blend": [ws, wt], "shape": fp["nfl_shape"]} if sport == "nfl" else {"blend": [wsoc], "rho": SOCCER_RHO})
+    blob.update(sim=fp["sim_version"], n=fp["n_sims"], model=model_version())
+    return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def _num(x):
+    return None if x is None or pd.isna(x) else float(x)
+
+
+def issue(row: dict) -> dict:
+    """The forecast as issued, stored with the game when it's made: the call (H / D / A), its text and chance, the
+    most likely exact score and that score's own chance, the model-alone call, the blended numbers, and the
+    fingerprints of the code and parameters behind them. Records read these back as they are, so a later change of
+    code, weights or fitted shape can't rewrite a forecast already made."""
+    from types import SimpleNamespace
+    r = SimpleNamespace(**{c: row.get(c) for c in _ROW_FIELDS})
+    out = dict.fromkeys(ISSUED_COLS)
+    pr, pm = row_prediction(r), row_prediction(r, blend=False)
+    if r.sport == "nfl":
+        mu, tau, p = blend_nfl(r.model_margin, r.model_total, r.p_home, r.market_margin, r.market_total, r.m_home,
+                               r.total_adj)
+        out.update(b_margin=_num(mu), b_total=_num(tau), b_home=_num(p), b_away=None if _num(p) is None else 1 - p)
+    else:
+        pb, _ = blend_soccer([r.p_home, r.p_draw, r.p_away], [r.m_home, r.m_draw, r.m_away])
+        if pb is not None and all(_ok(x) for x in pb):
+            out.update(b_home=float(pb[0]), b_draw=float(pb[1]), b_away=float(pb[2]))
+        s = (pr or {}).get("sim")
+        if s:  # expected goals after the simulation is matched to the blend
+            out.update(b_margin=float(s["avg"][0] - s["avg"][1]), b_total=float(s["avg"][0] + s["avg"][1]))
+    if pr:
+        h, a = pr["score"]
+        out.update(call=pr["result"], call_text=pr["text"], call_prob=float(pr["prob"]),
+                   call_score=f"{int(h)}-{int(a)}" if h is not None and a is not None else None,
+                   score_prob=pr.get("score_prob"), issued="issued")
+    if pm:
+        out["mcall"] = pm["result"]
+    out.update(issued_hash=issued_hash(r.sport), model_version=model_version())
+    return out
+
+
+def _call_score(s) -> tuple:
+    try:
+        h, a = str(s).split("-")
+        return int(h), int(a)
+    except (ValueError, AttributeError):
+        return None, None
+
+
+def stored_prediction(r, names: dict | None = None) -> dict | None:
+    """A game's call as issued: read back from its stored row ('issued' when made, 'recomputed' for one saved before
+    calls were stored, worked out once from its saved numbers). A row with no stored call is worked out now and
+    marked 'recomputed'. names: display names for the text (the stored text uses the stored team names)."""
+    call = getattr(r, "call", None)
+    if isinstance(call, str) and call in ("H", "D", "A"):
+        nm = names or {}
+        h, a = _call_score(getattr(r, "call_score", None))
+        winner = {"H": r.home, "D": None, "A": r.away}[call]
+        who = nm.get(winner, winner) if winner else "Draw"
+        st = None
+        if h is not None:
+            st = f"{max(h, a)}-{min(h, a)}" if r.sport == "nfl" else (f"{a}-{h}" if call == "A" else f"{h}-{a}")
+        return {"winner": winner, "result": call, "score": (h, a), "prob": _num(getattr(r, "call_prob", None)),
+                "score_prob": _num(getattr(r, "score_prob", None)), "who": who, "score_text": st,
+                "text": (f"{who} {st}" if st else who) if names else (getattr(r, "call_text", None) or who),
+                "issued": getattr(r, "issued", None) or "issued", "sim": None}
+    pr = _row_prediction_named(r, names) if names else row_prediction(r)  # worked out now
+    return {**pr, "issued": "recomputed"} if pr else None
+
+
+def _row_prediction_named(r, names: dict) -> dict | None:
+    key = str(r.game_date)
+    if r.sport == "nfl":
+        mu, tau, p = blend_nfl(r.model_margin, r.model_total, r.p_home, r.market_margin,
+                               getattr(r, "market_total", None), r.m_home, getattr(r, "total_adj", None))
+        return predict_nfl(r.home, r.away, mu, tau, p, names, key=key)
+    p3, target = blend_soccer([r.p_home, r.p_draw, r.p_away], [r.m_home, r.m_draw, r.m_away])
+    return predict_soccer(r.home, r.away, p3, [r.xg_home, r.xg_away], names, key=key, target=target)
+
+
+def stored_model_call(r) -> str | None:
+    """The model-alone call (H / D / A) as stored, else worked out now."""
+    m = getattr(r, "mcall", None)
+    if isinstance(m, str) and m in ("H", "D", "A"):
+        return m
+    pr = row_prediction(r, blend=False)
+    return pr["result"] if pr else None
+
+
+def confirmed_final(r) -> tuple:
+    """(home, away) goals or points for a finished game, only from a confirmed final: the stored score when ESPN
+    shows the game played to its end ('post'), else the score its bet was graded on (bets are graded only on
+    ESPN's final). (None, None) otherwise: the result is pending, never a pre-game 0-0 or a mid-game score."""
+    if getattr(r, "pred_state", None) == "post" and pd.notna(r.home_score) and pd.notna(r.away_score):
+        return int(r.home_score), int(r.away_score)
+    if getattr(r, "status", None) in ("won", "lost", "push") and isinstance(getattr(r, "score", None), str):
+        return _parse_score(r.sport, r.score)
+    return None, None
+
+
 def pred_record(d: pd.DataFrame, col: str = "pred_hit") -> dict:
-    h = [x for x in d[col] if x is not None] if len(d) and col in d else []
-    w = sum(1 for x in h if x)
+    h = [bool(x) for x in d[col] if x is not None and not (isinstance(x, float) and np.isnan(x))] \
+        if len(d) and col in d else []  # None or NaN: not graded (a NaN must never count as a hit)
+    w = sum(h)
     return {"w": w, "l": len(h) - w, "n": len(h), "pct": w / len(h) if h else None}
+
+
+def other_predictions(d: pd.DataFrame) -> pd.DataFrame:
+    """Finished games with a pre-game prediction but no row in best_bets() (`d`): usually a game whose only pick was
+    set aside (logged after kickoff). A forecast made before kickoff stays valid whatever happened to the pick, so
+    it's still scored. One row per game: sport, game_date, home, away, pred, pred_hit, pred_model_hit."""
+    cols = ["sport", "game_date", "home", "away", "pred", "pred_hit", "pred_model_hit"]
+    p = db.pre_game(db.predictions())
+    if p.empty:
+        return pd.DataFrame(columns=cols)
+    have = set(zip(d["sport"], d["game_date"], d["home"], d["away"])) if len(d) else set()
+    p = p[[k not in have for k in zip(p["sport"], p["game_date"], p["home"], p["away"])]]
+    rows = []
+    for r in p.rename(columns={"state": "pred_state"}).itertuples():
+        hs, as_ = confirmed_final(r)
+        if hs is None:
+            continue  # not finished (or not played to its end): nothing to score yet
+        pr = stored_prediction(r)
+        mc = stored_model_call(r)
+        rows.append({"sport": r.sport, "game_date": r.game_date, "home": r.home, "away": r.away, "pred": pr,
+                     "pred_hit": prediction_hit(pr, hs, as_),
+                     "pred_model_hit": prediction_hit({"result": mc}, hs, as_) if mc else None})
+    return pd.DataFrame(rows, columns=cols)
 
 
 def bet_record(d: pd.DataFrame) -> dict:
@@ -387,7 +575,8 @@ def _said(r) -> tuple[str, str]:
 def view(unit: float = 10.0, limit: int = 200):
     """The Results page: record up top, then a section per sport with every graded best bet
     (green = hit, red = miss) and the running total if 1 unit had gone on each. STAY AWAY games count as not
-    bet: they're in no record or profit total, only in 'Saved by staying away' (what betting them would have done)."""
+    bet: they're in no record or profit total, only in their own row (how the skipped picks went). Every record here
+    is a paper record (1 unit on every tracked pick, placed or not)."""
     from htmltools import tags
     from . import engine
     from .odds import to_american
@@ -403,49 +592,57 @@ def view(unit: float = 10.0, limit: int = 200):
     def money(r):
         return f"{r['units']:+.2f}u ({usd(r['units'] * unit)})"
 
-    def skipped_txt(r) -> str:
-        """What leaving the stay-away games alone did: 'skipping saved 5.60u' (or cost)."""
-        s = -r["units"]
-        return f"skipping {'saved' if s >= 0 else 'cost'} {abs(s):.2f}u ({usd(abs(s) * unit)})"
-
     bet = d[~d["stay_away"]]  # stay-away games were never bet: left out of every record and profit total
     tot = bet_record(bet)
-    sk = bet_record(d[d["stay_away"]])  # ...and shown only as what betting them would have done
-    ptot = pred_record(d)  # predictions aren't bets: every game counts
-    pmod = pred_record(d, "pred_model_hit")
+    # predictions aren't bets: every game counts, stay-away ones and those whose pick was set aside too
+    po = other_predictions(d)
+    pc = ["sport", "pred", "pred_hit", "pred_model_hit"]
+    pall = d[pc] if po.empty else pd.concat([d[pc], po[pc]], ignore_index=True)
+    ptot = pred_record(pall)
+    pmod = pred_record(pall, "pred_model_hit")
+    n_po = pred_record(po)["n"]
+    # a graded bet whose game has no confirmed final in the forecast record yet: the prediction waits for it
+    pend = int(sum(1 for pr, h, st in zip(d["pred"], d["pred_hit"], d["status"])
+                   if pr is not None and h is None and st in ("won", "lost", "push")))
     rec = bet_record(d[d["source"] == "auto"])
     top = tags.div(
         tags.div(tags.h4("How the bets did"),
-                 tags.div("Recommended bets are the ones worth money: a price at DraftKings, Kalshi or Polymarket "
-                          "beats the sharp price (the exchanges' mid prices, no vig; an exchange's own price is checked "
-                          "against the other venues) by your minimum edge. Every other game shows the model's lean or "
-                          "least-bad bet, which "
-                          "aren't expected to profit. STAY AWAY marks the ones where the model and the market were far "
-                          "apart before the game: those count as not bet, so they're in no record or profit here; "
-                          "'Saved by staying away' shows what betting them would have done (games before Dec 10 2026, "
-                          "when the label began, are marked by the same rule from their pre-game numbers). Profit "
-                          "assumes exactly 1 unit on every bet. The prediction column "
-                          "is OddSea's call on who wins (soccer: home win / draw / away win): the model blended with "
-                          "the market it saw before the game, about 90% market, which matched the books' closing line "
-                          "on 5,000 past games. 'Model alone' is the model's own call. Only predictions made before "
-                          "kickoff count. Player props have their own record in the Pick tracker.", class_="note"),
+                 tags.div("A paper record: exactly 1 unit on every tracked pick, whether or not it was placed (your own "
+                          "bets are in the Pick tracker). Recommended picks are the ones worth money: a price at "
+                          "DraftKings, Kalshi or Polymarket beats the market (the exchanges' mid prices, no vig; an "
+                          "exchange's own price is checked against the other venues) by your minimum edge. Every other "
+                          "game shows the model's lean or least-bad pick, which aren't expected to profit. STAY AWAY "
+                          "marks the ones where the model and the market were far apart before the game, where the "
+                          "market is usually the better forecaster: those count as not bet and are in no record or "
+                          "profit here (games before Dec 10 2026, when the label began, are marked by the same rule "
+                          "from their pre-game numbers). Three kinds of chance: Model = OddSea's team ratings, fitted "
+                          "mostly on past market prices (market-anchored, not independent); Market = the exchanges' "
+                          "mid prices before the game (NFL: the books' consensus line when no exchange priced it); "
+                          "Blend = the two mixed, about 90% market, which matched the closing line on 5,000 past "
+                          "games. The prediction column is the blend's call on the result (soccer: home win / draw / "
+                          "away win), as issued before kickoff; its chance is the result's, and the likeliest exact "
+                          "score has its own, much smaller one. Calls marked * were saved before calls were stored "
+                          "with forecasts (Dec 2026): they were worked out once, later, from the forecast's saved "
+                          "numbers. A prediction is scored only on ESPN's confirmed final, and every game with a "
+                          "forecast made before kickoff counts, even when its pick doesn't (a pick logged after "
+                          "kickoff is set aside; the forecast made before it isn't). Player props have their own "
+                          "record in the Pick tracker.", class_="note"),
                  class_="rhead"),
-        tags.div(kpi("Recommended game bets", _rec_txt(rec) if rec["n"] else "-",
-                     (f"{money(rec)} at 1u each" + (f" · {rec['open']} open" if rec["open"] else "")) if rec["n"]
-                     else f"{rec['open']} open, none graded yet",
+        tags.div(kpi("Recommended game picks", _rec_txt(rec) if rec["n"] else "-",
+                     (f"{money(rec)} at 1u each (paper)" + (f" · {rec['open']} open" if rec["open"] else ""))
+                     if rec["n"] else f"{rec['open']} open, none graded yet",
                      tone=("pos" if rec["units"] >= 0 else "neg") if rec["n"] else None),
-                 kpi("Every bet (incl. leans & least-bad)", _rec_txt(tot),
-                     f"{tot['hit']:.1%} hit · {tot['open']} still open" if tot["hit"] is not None else f"{tot['open']} open"),
-                 kpi("1 unit on every bet", money(tot), f"ROI {O.spct(tot['roi'])} on {tot['n']} bets" if tot["roi"] is not None else "",
+                 kpi("Every tracked pick (incl. leans & least-bad)", _rec_txt(tot),
+                     (f"{tot['hit']:.1%} hit · {tot['open']} still open" if tot["hit"] is not None
+                      else f"{tot['open']} open") + " · paper"),
+                 kpi("1 unit on every pick (paper)", money(tot),
+                     f"ROI {O.spct(tot['roi'])} on {tot['n']} picks, placed or not" if tot["roi"] is not None else "",
                      tone=("pos" if tot["units"] >= 0 else "neg") if tot["n"] else None),
-                 kpi("Saved by staying away", f"{-sk['units']:+.2f}u ({usd(-sk['units'] * unit)})" if sk["n"] else "-",
-                     (f"not bet: {_rec_txt(sk)} on {sk['n']} games" if sk["n"] else "")
-                     + (" · " if sk["n"] and sk["open"] else "") + (f"{sk['open']} to come" if sk["open"] else ""),
-                     tone=("pos" if sk["units"] <= 0 else "neg") if sk["n"] else None)
-                 if sk["n"] or sk["open"] else None,
-                 kpi("Predictions right", f"{ptot['w']}-{ptot['l']}" if ptot["n"] else "-",
+                 kpi("Predictions right (blend)", f"{ptot['w']}-{ptot['l']}" if ptot["n"] else "-",
                      (f"{ptot['pct']:.0%} called the result" if ptot["pct"] is not None else "")
-                     + (f" · model alone {pmod['w']}-{pmod['l']}" if pmod["n"] else "")),
+                     + (f" · model on its own {pmod['w']}-{pmod['l']}" if pmod["n"] else "")
+                     + (f" · incl. {n_po} game(s) whose pick isn't counted" if n_po else "")
+                     + (f" · {pend} result(s) pending" if pend else "")),
                  *[kpi(lbl, _rec_txt(r), f"{money(r)}") for sp, lbl in SPORTS
                    for r in [bet_record(bet[bet["sport"] == sp])] if r["n"]],
                  class_="rkpis"))
@@ -495,11 +692,11 @@ def view(unit: float = 10.0, limit: int = 200):
                                       tags.b(f" {_rec_txt(kr)}" if kr["n"] else " -"),
                                       tags.span(f"  {kr['units']:+.2f}u" if kr["n"] else f"  {kr['open']} open",
                                                 class_="ku"), class_="kindrow"))
-        ks = bet_record(x[x["stay_away"]])  # what the skipped bets would have done
+        ks = bet_record(x[x["stay_away"]])  # what the skipped picks would have done
         if ks["n"] or ks["open"]:
             kinds.append(tags.div(tags.span(AWAY[1], class_=f"kchip {AWAY[0]}"),
                                   tags.b(f" {_rec_txt(ks)}" if ks["n"] else " -"),
-                                  tags.span("  not bet" + (f" · {skipped_txt(ks)}" if ks["n"] else "")
+                                  tags.span("  not bet: how the skipped picks went"
                                             + (f" · {ks['open']} to come" if ks["open"] else ""), class_="ku"),
                                   class_="kindrow"))
         g = x[x["status"].isin(["won", "lost", "push"])].copy()
@@ -511,11 +708,14 @@ def view(unit: float = 10.0, limit: int = 200):
             res = {"won": "HIT", "lost": "MISS", "push": "PUSH"}[t.status]
             ms, bs = _said(t)
             pr = t.pred
-            mark = "" if t.pred_hit is None else (" ✓" if t.pred_hit else " ✗")
+            mark = (" (result pending)" if pr else "") if t.pred_hit is None else (" ✓" if t.pred_hit else " ✗")
+            star = "*" if pr and pr.get("issued") == "recomputed" else ""
             pb_ = pbets.get((t.sport, t.game_date, t.home, t.away)) or []
-            pcell = tags.td(tags.span((pr["text"] if pr else ms) + mark,
+            sub = [f"blend {pr['prob']:.0%}" if pr and pr.get("prob") is not None else "",
+                   score_words(pr) if pr else "", f"market {bs}"]
+            pcell = tags.td(tags.span((result_words(pr) + star if pr else ms) + mark,
                                       class_="pok" if t.pred_hit else "pbad" if t.pred_hit is False else ""),
-                            tags.small((f"{pr['prob']:.0%} · " if pr and pr.get("prob") is not None else "") + f"books {bs}"),
+                            tags.small(" · ".join(x for x in sub if x)),
                             tags.small("Its bets: " + " · ".join(
                                 f"{txt} {'✓' if st == 'won' else '✗' if st == 'lost' else '(push)'}" for txt, st in pb_))
                             if pb_ else None)
@@ -534,18 +734,18 @@ def view(unit: float = 10.0, limit: int = 200):
                 tags.td(f"{t.run:+.2f}u"),
                 pcell,
                 class_="rrow skipped" if skip else f"rrow {t.status}"))
-        pr_ = pred_record(x)
+        pr_ = pred_record(pall[pall["sport"] == sp])
         sections.append(tags.div(
             tags.div(tags.h4(label), tags.div(
                 tags.span(f"{_rec_txt(r)}", class_="big"),
                 tags.span(f"{r['hit']:.1%} hit" if r["hit"] is not None else ""),
-                tags.span(f"1u each: {money(r)}", class_="pos" if r["units"] >= 0 else "neg"),
+                tags.span(f"1u each (paper): {money(r)}", class_="pos" if r["units"] >= 0 else "neg"),
                 tags.span(f"predictions {pr_['w']}-{pr_['l']}" if pr_["n"] else ""),
                 tags.span(f"{r['open']} open" if r["open"] else ""), class_="srec"), class_="shead"),
             tags.div(*kinds, class_="kinds"),
             tags.div(tags.table(tags.thead(tags.tr(*[tags.th(h) for h in
                                                      ["Date", "Game", "Final", "Best bet", "Result", "1u P/L",
-                                                      "Running", "Prediction"]])),
+                                                      "Running", "Prediction (blend)"]])),
                                 tags.tbody(*rows), class_="bk rtable"), class_="sect") if rows else
             tags.div("Nothing graded yet.", class_="note"),
             class_="rsec"))

@@ -147,13 +147,13 @@ LIVE_JS = r"""
         (away ? 'skipped' : (ul >= 0 ? '+' : '') + ul.toFixed(2) + 'u') + '</td><td>' + g.predtxt + mk + '</td></tr>';
     });
     box.innerHTML = '<div class="rsec"><div class="shead"><h4>Finished since this page was published</h4><div class="srec">' +
-      '<span class="big">' + w + '-' + l + (p ? '-' + p : '') + '</span><span class="' + (u >= 0 ? 'pos' : 'neg') + '">1u each: ' +
+      '<span class="big">' + w + '-' + l + (p ? '-' + p : '') + '</span><span class="' + (u >= 0 ? 'pos' : 'neg') + '">1u each (paper): ' +
       (u >= 0 ? '+' : '') + u.toFixed(2) + 'u</span><span>predictions ' + pw + '-' + pl + '</span></div></div>' +
       '<div class="note">Live from ESPN. ' + (window.OS && OS.repo ? 'These join the records below at the next automatic ' +
       'update (within 30 minutes).' : 'These join the records below the next time the PC runs Update scores or Run model.') +
       (nAway ? ' Stay-away games show how their bet would have done; they are not in the 1u total.' : '') + '</div>' +
       '<div class="sect"><table class="bk rtable"><thead><tr><th>Game</th><th>Final</th><th>Best bet</th><th>Result</th>' +
-      '<th>1u P/L</th><th>Prediction</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
+      '<th>1u P/L</th><th>Prediction (blend)</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
   }
   function stamp() {
     var s = document.getElementById('liveinfo');
@@ -484,7 +484,7 @@ PLAY_SVG = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><pat
 def live_data(res: engine.RunResult) -> list[dict]:
     """What the phone page needs to keep scores and results current by itself (ESPN ids, bets, predictions)."""
     import datetime as _dt
-    from . import espn as ESP, picks as PK
+    from . import espn as ESP, picks as PK, results as R
     ran = pd.Timestamp(res.ran_at)
     ran = (ran.tz_localize(_dt.datetime.now().astimezone().tzinfo) if ran.tzinfo is None else ran).tz_convert("UTC").tz_localize(None)
     out = []
@@ -503,7 +503,7 @@ def live_data(res: engine.RunResult) -> list[dict]:
                     "ko": (ko.isoformat() + "Z") if ko is not None else None, "st": e.get("state") or "pre",
                     "sport": d["sport"], "home": d["home"], "away": d["away"],
                     "match": f"{d['away']} @ {d['home']}" if d["sport"] == "nfl" else f"{d['home']} v {d['away']}",
-                    "bet": bet, "pred": pr["result"] if pr else None, "predtxt": pr["text"] if pr else "",
+                    "bet": bet, "pred": pr["result"] if pr else None, "predtxt": R.result_words(pr) if pr else "",
                     "priced": bool(ko is not None and engine.priced_before_kickoff(d))})
     return out
 

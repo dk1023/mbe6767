@@ -327,16 +327,16 @@ def game_card(i, d, active, onclick=None, sheet=None):
         return ui.div(logo(t["logo"], t["abbr"]), ui.span(t["name"], class_="nm"), ui.span(t["rec"], class_="rec"),
                       ui.span(t["score"] if show_score and t["score"] is not None else "", class_="sc",
                               **{"data-side": side}), class_="trow lose" if side == loser else "trow")
-    pred = ui.span(ui.tags.b("Prediction: "), pred_text(d), ui.span(class_="pmark"))
+    pred = ui.span(ui.tags.b("Prediction (blend): "), pred_text(d), ui.span(class_="pmark"))
     sl = sim_lines(d)
     sim_txt = f"Sim {sl['spread']}" if sl else None
     if d["sport"] == "nfl":
         mk = d.get("mu_market")
         books = (f"DK {fav_line(d, sl['dk']['home_pt'])}" if sl and sl.get("dk") else
-                 f"Books {side_name(d, mk)}" if mk is not None else "Books -")
+                 f"Market {side_name(d, mk)}" if mk is not None else "Market -")
     else:
         ps = d.get("sharp_1x2")
-        books = f"Books {pct(ps[0])} / {pct(ps[1])} / {pct(ps[2])}" if ps else "Books -"
+        books = f"Market {pct(ps[0])} / {pct(ps[1])} / {pct(ps[2])}" if ps else "Market -"
     line = ui.div(pred, ui.span(" · ".join(x for x in (sim_txt, books) if x)), class_="gline")
     (first, fs), (second, ss) = ((a, "away"), (h, "home")) if d["sport"] == "nfl" else ((h, "home"), (a, "away"))
     return ui.div(ui.div(*top, class_="gtop"), row(first, fs), row(second, ss), line,
@@ -447,15 +447,17 @@ def sim_section(d):
                           "spread thin, and 3-point games like 20-17 top the list for almost any matchup. "
                           if d["sport"] == "nfl" else
                           "The prediction is the outcome that came up most often, with its most common score. ") +
-                         ("The games are centred on the model blended with the market (spreads 10% model / 90% "
-                          "market, totals 15% / 85%), the same numbers the prices use; that mix matched the books' "
-                          "closing line on 2,388 past games, where the model alone missed by 0.2 points more. Win "
-                          "chances follow the model's margin distribution; for favourites that runs a point or a few "
-                          "below the moneyline win probability above."
+                         ("The games are centred on the blend: the model mixed with the market (spreads 10% model / "
+                          "90% market, totals 15% / 85%), the same numbers the prices use; that mix matched the "
+                          "closing line on 2,388 past games, where the model on its own missed by 0.2 points more. "
+                          "The model is OddSea's team ratings, fitted 70% on past closing spreads (market-anchored, "
+                          "not independent). Win chances follow the model's margin distribution; for favourites that "
+                          "runs a point or a few below the moneyline win probability above."
                           if d["sport"] == "nfl" else
-                          "The results are matched to the model blended with the market (95% market when a sharp "
-                          "price exists), the same numbers the prices use; that mix called 54.4% of 2,614 past "
-                          "matches right, the model alone 53.3%."),
+                          "The results are matched to the blend: the model mixed with the market (95% market when a "
+                          "sharp price exists), the same numbers the prices use; that mix called 54.4% of 2,614 past "
+                          "matches right, the model on its own 53.3%. The model is OddSea's team ratings, fitted on "
+                          "past market prices (market-anchored, not independent)."),
                          class_="note"),
                   class_="sect")
 
@@ -481,10 +483,11 @@ def kind_counts(games) -> dict:
 def kind_choices(counts: dict) -> dict:
     """The label filter's buttons with how many games each has, e.g. 'Stay away 5'."""
     return {k: f"{lab} {counts.get(k, 0)}" for k, lab in KIND_FILTER}
-AWAY_NOTE = ("When they disagree this much, one of them is missing something (often an injury or a lineup change) "
-             "and there's no telling which. Past lean and least-bad bets on games like this won 44% of the time where "
-             "the model said 62% (32 bets to Dec 9 2026, -36% at 1 unit each); on the other games they won 67% where "
-             "it said 60%. On these games the model's chance can't be trusted.")
+AWAY_NOTE = ("When they disagree this much, one of them is missing something (often an injury or a lineup change), "
+             "and on games like this the market is usually the better forecaster: on gaps this size its chances "
+             "scored better than the model's both before and after the rule began on Dec 9 2026. The 7-point and "
+             "2.5-point cut-offs were chosen on the same past bets they're judged on, so how STAY AWAY bets do from "
+             "here is the real test (Results keeps their record apart).")
 
 
 def away_text(d) -> str:
@@ -531,8 +534,9 @@ def _stored_pregame(d):
 def game_prediction(d, blend: bool = True):
     """The call after simulating the game 100,000 times: the outcome that came up most often, and its most common
     final score (soccer: home win / draw / away win and scoreline). blend=True (the headline): the model blended
-    with the market, the mix the prices use, which matched the books' closing line on past games and beat the
-    model alone; blend=False: the model alone. Same numbers and seed as the Results page."""
+    with the market, the mix the prices use, which matched the closing line on past games and beat the model
+    (market-anchored ratings) on its own; blend=False: the model on its own. Same numbers and seed as the Results
+    page. Once the game has kicked off, the headline is the call saved before kickoff, as it was issued."""
     from . import results as R
     names = {d["home"]: team_meta(d, "home")["name"], d["away"]: team_meta(d, "away")["name"]}
     key = pd.Timestamp(d["date"]).strftime("%Y-%m-%d")  # same seed as the Results page uses for this game
@@ -540,6 +544,8 @@ def game_prediction(d, blend: bool = True):
         r = _stored_pregame(d)
         if r is None:
             return None
+        if blend:
+            return R.stored_prediction(r, names)
         if d["sport"] == "nfl":
             mu, tau, p = r.model_margin, r.model_total, r.p_home
             if blend:
@@ -562,32 +568,39 @@ def game_prediction(d, blend: bool = True):
 
 
 def pred_text(d, with_prob=True):
-    p = game_prediction(d)
-    if p is None:
-        return "-"
-    return p["text"] + (f" ({p['prob']:.0%})" if with_prob and p.get("prob") is not None else "")
+    """'Leeds United to win 54% · likeliest score 1-0 (12.7%)': the result's chance and the exact score's own
+    chance kept apart."""
+    from . import results as R
+    return R.pred_words(game_prediction(d), with_prob)
 
 
 def pred_value(d):
-    """The headline's prediction: the call in big type, its chance in a small pill, the model alone underneath."""
+    """The headline's prediction: the result in big type with its chance in a small pill, then the likeliest exact
+    score with its own (much smaller) chance, then which stream it is and what the model on its own says."""
+    from . import results as R
     p = game_prediction(d)
     if p is None:
         return ui.div("-", class_="v")
     m = game_prediction(d, blend=False)
     has_mkt = d.get("mu_market") is not None if d["sport"] == "nfl" else bool(d.get("sharp_1x2"))
     if not has_mkt:
-        alone = ui.div("model alone (no sharp market price yet)", class_="vsub")
+        alone = ui.div("Model only: no market price yet (market-anchored ratings)", class_="vsub")
     else:
-        alone = ui.div("model + market · " + (f"model alone: {m['text']}" if m and m["text"] != p["text"]
-                                              else "model alone: same"), class_="vsub")
-    return ui.div(ui.div(p["text"], ui.span(f"{p['prob']:.0%}", class_="vp") if p.get("prob") is not None else None,
-                         class_="v"), alone)
+        same = m and m.get("result") == p.get("result")
+        alone = ui.div("Blend: market + model · model (market-anchored ratings): "
+                       + ("same result" if same else R.result_words(m) if m else "-"), class_="vsub")
+    sw = R.score_words(p)
+    return ui.div(ui.div(R.result_words(p), ui.span(f"{p['prob']:.0%}", class_="vp") if p.get("prob") is not None
+                         else None, class_="v"),
+                  ui.div(sw[0].upper() + sw[1:], class_="vsub") if sw else None, alone)
 
 
 def _kicked(d) -> bool:
-    """The game has kicked off (by the clock or ESPN), whenever its numbers were worked out."""
+    """The game has kicked off (by ESPN, or a known kickoff time that has passed), whenever its numbers were worked
+    out. A game whose kickoff isn't known isn't shown as started (picks._started, which no bet passes, counts it
+    as started)."""
     from . import picks as PK
-    return PK._started(d)
+    return PK.kickoff_status(d) == "started"
 
 
 def _weather_note(d, b) -> str:
@@ -618,8 +631,8 @@ def _weather_note(d, b) -> str:
 
 
 def why_text(d, b, kind) -> str:
-    """One plain sentence on why this is the bet: the model alone vs the books vs what the price needs (plus the
-    weather on NFL totals)."""
+    """One plain sentence on why this is the bet: the model vs the market vs the blend vs what the price needs (plus
+    the weather on NFL totals)."""
     out = _why_text(d, b, kind)
     return out + _weather_note(d, b) if out else out
 
@@ -640,9 +653,9 @@ def _why_text(d, b, kind) -> str:
         over = str(b["selection"]).upper() == "OVER"  # DraftKings' other goal line (not 2.5)
         fl = (lambda q: q) if over else (lambda q: None if q is None else 1 - q)
         pk_, pm_, pf_ = fl(oa["p_mkt"]), fl(oa.get("p_model")), fl(oa["p_fair"])
-        mod = f", the model alone {pm_:.0%} (it expects {d['xg'][0] + d['xg'][1]:.1f} goals)" if pm_ is not None else ""
-        return (f"{bet}: the exchanges' own {float(oa['line']):g}-goal prices say {pk_:.0%}{mod}. {price} needs "
-                f"{need:.0%}; blended {pf_:.0%}: edge {O.spct(b['edge'])}.")
+        mod = f", the model {pm_:.0%} (it expects {d['xg'][0] + d['xg'][1]:.1f} goals)" if pm_ is not None else ""
+        return (f"{bet}: market (the exchanges' own {float(oa['line']):g}-goal prices) {pk_:.0%}{mod}. {price} needs "
+                f"{need:.0%}; blend {pf_:.0%}: edge {O.spct(b['edge'])}.")
     v = PK.bet_views(d, b)
     if v is None:
         return ""
@@ -650,15 +663,15 @@ def _why_text(d, b, kind) -> str:
     k_ = v["mkt"]
     pts = ""
     if d["sport"] == "nfl" and b["market"] == "SPREAD" and d.get("mu_market") is not None:
-        pts = f" (model {side_name(d, d['mu_model'])}, books {side_name(d, d['mu_market'])})"
+        pts = f" (model {side_name(d, d['mu_model'])}, market {side_name(d, d['mu_market'])})"
     elif d["sport"] == "nfl" and b["market"] == "TOTAL" and d.get("tau_market") is not None:
-        pts = f" (model total {d['tau_model']:.1f}, books {d['tau_market']:.1f})"
+        pts = f" (model total {d['tau_model']:.1f}, market {d['tau_market']:.1f})"
     elif d["sport"] == "soccer" and b["market"] == "OU25":
         pts = f" (model expects {d['xg'][0] + d['xg'][1]:.1f} goals)"
-    books_txt = f", books {k_:.0%}" if k_ is not None else ""
+    books_txt = f", market {k_:.0%}" if k_ is not None else ""
     if kind == "neg":
-        return (f"The model's most likely outcome: {bet} {m_:.0%} by the model alone{books_txt}{pts}. "
-                f"{price} needs {need:.0%}; blended with the sharp market it's {v['fair']:.0%}, so there's no value "
+        return (f"The model's most likely outcome: {bet}, model {m_:.0%}{books_txt}{pts}. "
+                f"{price} needs {need:.0%}; the blend (mostly market) gives {v['fair']:.0%}, so there's no value "
                 f"(expected {O.spct(v['ev'])} per bet).")
     if k_ is not None and abs(m_ - k_) < 0.015:
         sharp = [o for o in PK.options(d) if o["book"] in ("pinnacle", "betfair_ex_eu") and o["market"] == b["market"]
@@ -667,10 +680,10 @@ def _why_text(d, b, kind) -> str:
         if sharp:
             o = max(sharp, key=lambda o: o["odds"])
             sh = f"; the sharp price is {engine.describe_bet({**o, 'home': d['home'], 'away': d['away']})} {amer(o['odds'])}"
-        return (f"The model agrees with the books ({m_:.0%} vs {k_:.0%}), so the edge is the price: "
-                f"{BOOKS.get(b['book'], b['book'])} has {bet} {price}{sh}. Blended chance {v['fair']:.0%} vs "
+        return (f"The model agrees with the market (model {m_:.0%}, market {k_:.0%}), so the edge is the price: "
+                f"{BOOKS.get(b['book'], b['book'])} has {bet} {price}{sh}. Blend {v['fair']:.0%} vs "
                 f"{need:.0%} needed: edge {O.spct(b['edge'])}.")
-    return (f"{bet}: model alone {m_:.0%}{books_txt}{pts}. {price} needs {need:.0%}; blended chance "
+    return (f"{bet}: model {m_:.0%}{books_txt}{pts}. {price} needs {need:.0%}; blend "
             f"{v['fair']:.0%}: edge {O.spct(b['edge'])}.")
 
 
@@ -1027,7 +1040,7 @@ def _head(chip, chip_cls, game, title, sub):
 
 def _game_facts(d):
     """The game in a few lines: the prediction, model against market, injuries or lineups, weather."""
-    rows = [("Prediction", pred_text(d))]
+    rows = [("Prediction (blend)", pred_text(d))]
     if d["sport"] == "nfl":
         mk = d.get("mu_market")
         rows.append(("Margin", f"model {side_name(d, d['mu_model'])}" + (f" · market {side_name(d, mk)}"
@@ -1049,7 +1062,7 @@ def _game_facts(d):
         if xg:
             rows.append(("Expected goals", f"{hn} {xg[0]:.1f} - {xg[1]:.1f} {an}"))
         if pm:
-            rows.append(("Model alone", f"{hn} {pm[0]:.0%} · draw {pm[1]:.0%} · {an} {pm[2]:.0%}"))
+            rows.append(("Model", f"{hn} {pm[0]:.0%} · draw {pm[1]:.0%} · {an} {pm[2]:.0%} (market-anchored ratings)"))
         if ps:
             rows.append(("Market", f"{hn} {ps[0]:.0%} · draw {ps[1]:.0%} · {an} {ps[2]:.0%}"))
         lt = lineup_text(d, hn, an)
@@ -1077,9 +1090,9 @@ def game_sheet(d, sid, unit, open_js=None):
                                         "" if kind == "away" else stake) if t))
     m_, k_, f_ = v.get("model"), v.get("mkt"), v.get("fair")
     tiles = ui.div(
-        _tile("Model alone", f"{m_:.0%}" if m_ is not None else "-", "its own ratings"),
+        _tile("Model", f"{m_:.0%}" if m_ is not None else "-", "market-anchored ratings, not independent"),
         _tile("Market", f"{k_:.0%}" if k_ is not None else "-", "Kalshi + Polymarket, no vig"),
-        _tile("Blended", f"{(f_ if f_ is not None else bb['prob']):.0%}", "the chance used"),
+        _tile("Blend", f"{(f_ if f_ is not None else bb['prob']):.0%}", "the chance used"),
         _tile("Price needs", f"{need:.0%}", f"{bb['price']} to break even"),
         _tile("Edge", O.spct(bb["edge"]), "expected profit per $1", tone="pos" if bb["edge"] > 0 else "neg"),
         class_="bs-tiles")
@@ -1281,9 +1294,9 @@ def verdict_nfl(d):
     txt = f"{what}: {side_name(d, act).replace('.0', '') if act else 'tied'}. Model said {side_name(d, d['mu_model'])}"
     if mk is not None:
         me, be = abs(act - d["mu_model"]), abs(act - mk)
-        txt += f", books {side_name(d, mk)}."
+        txt += f", market {side_name(d, mk)}."
         if st == "post":
-            txt += (" Model was closer." if me < be - 0.25 else " Books were closer." if be < me - 0.25 else " Both equally close.")
+            txt += (" Model was closer." if me < be - 0.25 else " Market was closer." if be < me - 0.25 else " Both equally close.")
             if abs(d["mu_model"] - mk) >= 1:
                 lean_home = d["mu_model"] > mk
                 who = d["home"] if lean_home else d["away"]
@@ -1305,7 +1318,7 @@ def verdict_soccer(d, hn, an):
     pm, ps = d["p_model"], d.get("sharp_1x2")
     txt = f"{'Final' if st == 'post' else 'Live'} {hs}-{as_} ({lab})."
     if st == "post":
-        txt += f" Model gave this {pct(pm[out])}" + (f", books {pct(ps[out])}." if ps else ".")
+        txt += f" Model gave this {pct(pm[out])}" + (f", market {pct(ps[out])}." if ps else ".")
         txt += f" Model expected {d['xg'][0]:.1f}-{d['xg'][1]:.1f} on xG."
     return ui.div(txt, class_="verdict")
 
@@ -1379,11 +1392,11 @@ def nfl_detail(d, unit):
     diff = (mu - mk) if mk is not None else None
     sub = ""
     if diff is not None:
-        sub = (f"The model rates {H if diff > 0 else A} {abs(diff):.1f} points better than the books do."
-               if abs(diff) >= 0.5 else "The model agrees with the books here.")
+        sub = (f"The model rates {H if diff > 0 else A} {abs(diff):.1f} points better than the market does."
+               if abs(diff) >= 0.5 else "The model agrees with the market here.")
     sl = sim_lines(d)
     head = ui.div(
-        ui.div(ui.div(ui.div("Prediction", class_="k"), pred_value(d)),
+        ui.div(ui.div(ui.div("Prediction (blend)", class_="k"), pred_value(d)),
                (ui.div(ui.div("Simulated spread", class_="k"),
                        ui.div(sl["spread"], ui.span(f"model {side_name(d, mu)}", class_="vp"), class_="v"))
                 if sl else
@@ -1391,7 +1404,7 @@ def nfl_detail(d, unit):
                ui.div(ui.div("Sharp market (no vig)", class_="k"), ui.div(side_name(d, mk) if mk is not None else "-", class_="v")),
                ui.div(ui.div("Projected total", class_="k"),
                       ui.div(f"{sl['total']:g}" if sl else f"{d['tau_model']:.1f}",
-                             ui.span(f"model {d['tau_model']:.1f}" + (f" · books {d['tau_market']:.1f}"
+                             ui.span(f"model {d['tau_model']:.1f}" + (f" · market {d['tau_market']:.1f}"
                                                                       if d.get("tau_market") else ""), class_="vp"),
                              class_="v")),
                class_="row2"),
@@ -1399,12 +1412,12 @@ def nfl_detail(d, unit):
 
     wm, wk, wf = d["win_model"], d.get("win_market"), d.get("win_fair")
     bars = ui.div(ui.h6("Win probability"),
-                  ui.div("Model", class_="barlabel"),
+                  ui.div("Model (market-anchored ratings)", class_="barlabel"),
                   prob_bar([(A, 1 - wm, "var(--c-away)"), (H, wm, "var(--c-home)")]),
-                  *([ui.div("Books (no-vig)", class_="barlabel"),
+                  *([ui.div("Market (no vig)", class_="barlabel"),
                      prob_bar([(A, 1 - wk, "var(--c-away)"), (H, wk, "var(--c-home)")])]
                     if wk is not None else []),
-                  *([ui.div("Model + market (used for the prediction and the prices)", class_="barlabel"),
+                  *([ui.div("Blend: model + market (used for the prediction and the prices)", class_="barlabel"),
                      prob_bar([(A, 1 - wf, "var(--c-away)"), (H, wf, "var(--c-home)")])]
                     if wk is not None and wf is not None else []), class_="sect")
 
@@ -1794,28 +1807,29 @@ def soccer_detail(d, unit):
     pm, pf, ps = d["p_model"], d["p_fair"], d.get("sharp_1x2")
     fav = max(range(3), key=lambda i: pm[i])
     head = ui.div(
-        ui.div(ui.div(ui.div("Prediction", class_="k"), pred_value(d)),
+        ui.div(ui.div(ui.div("Prediction (blend)", class_="k"), pred_value(d)),
                ui.div(ui.div("Expected goals (model)", class_="k"), ui.div(f"{d['xg'][0]:.2f} - {d['xg'][1]:.2f}", class_="v")),
-               ui.div(ui.div("Model", class_="k"), ui.div(f"{pct(pm[0])} / {pct(pm[1])} / {pct(pm[2])}", class_="v")),
-               ui.div(ui.div("Books (no-vig)", class_="k"),
+               ui.div(ui.div("Model (market-anchored)", class_="k"),
+                      ui.div(f"{pct(pm[0])} / {pct(pm[1])} / {pct(pm[2])}", class_="v")),
+               ui.div(ui.div("Market (no vig)", class_="k"),
                       ui.div(f"{pct(ps[0])} / {pct(ps[1])} / {pct(ps[2])}" if ps else "-", class_="v")), class_="row2"),
         ui.div(f"Home / draw / away. Model's most likely result: {[hn + ' win', 'draw', an + ' win'][fav]}; "
                f"fair Asian handicap {H} {d['ah_line']:+.2f}, fair total {d['total_line']:.2f} goals.", class_="sub"),
         lineup_line(d, hn, an), verdict_soccer(d, hn, an), class_="headline")
     bars = ui.div(ui.h6("Result probability"),
-                  ui.div("Model", class_="barlabel"),
+                  ui.div("Model (market-anchored ratings)", class_="barlabel"),
                   prob_bar([(H, pm[0], "var(--c-home)"), ("Draw", pm[1], "var(--c-draw)"), (A, pm[2], "var(--c-away)")]),
-                  *([ui.div("Books (no-vig)", class_="barlabel"),
+                  *([ui.div("Market (no vig)", class_="barlabel"),
                      prob_bar([(H, ps[0], "var(--c-home)"), ("Draw", ps[1], "var(--c-draw)"),
                                (A, ps[2], "var(--c-away)")])] if ps else []),
-                  *([ui.div("Model + market (used for the prediction and the prices)", class_="barlabel"),
+                  *([ui.div("Blend: model + market (used for the prediction and the prices)", class_="barlabel"),
                      prob_bar([(H, pf[0], "var(--c-home)"), ("Draw", pf[1], "var(--c-draw)"),
                                (A, pf[2], "var(--c-away)")])] if ps and pf else []),
                   class_="sect")
     r1 = []
     for b in ordered_books(d["books1x2"]):
         if b in SHARP_ONLY:
-            continue  # the exchanges' mid prices are the sharp reference ('Books (no-vig)' above), not a price to bet
+            continue  # the exchanges' mid prices are the sharp reference ('Market (no vig)' above), not a price to bet
         v = d["books1x2"][b]
         r1.append(ui.tags.tr(ui.tags.td(BOOKS.get(b, b)),
                              *[ui.tags.td(amer(v[i]), ui.tags.small(ev_span(pf[i] * v[i] - 1))) for i in range(3)]))
@@ -1875,8 +1889,9 @@ def soccer_detail(d, unit):
             ui.tags.tbody(ui.tags.tr(ui.tags.td("DraftKings"),
                                      ui.tags.td(amer(o_), ui.tags.small(ev_span(oa["p_fair"] * o_ - 1))),
                                      ui.tags.td(amer(u_), ui.tags.small(ev_span((1 - oa["p_fair"]) * u_ - 1))))),
-            class_="bk"), ui.div(f"Priced from the exchanges' own {ln}-goal prices (Kalshi, Polymarket: over "
-                                 f"{pct(oa['p_mkt'])}); the model alone says {pct(oa.get('p_model'))}.", class_="note"),
+            class_="bk"), ui.div(f"Priced from the market: the exchanges' own {ln}-goal prices (Kalshi, Polymarket: "
+                                 f"over {pct(oa['p_mkt'])}); the model (market-anchored ratings) says "
+                                 f"{pct(oa.get('p_model'))}.", class_="note"),
             class_="sect")
     return ui.div(BACK, detail_header(d), head, reco_box(d, unit), bars, sim_section(d), t1, t2, t3, extra,
                   soccer_props_board(d), avail, note, class_="detail")

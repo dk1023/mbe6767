@@ -1,0 +1,3 @@
+# Only for the tests (python -m pytest): OddSea itself doesn't need these.
+pytest==9.2.0
+hypothesis==6.179.0

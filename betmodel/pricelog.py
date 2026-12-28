@@ -24,8 +24,9 @@ MARKETS = {"SPREAD": "NFL spread", "TOTAL": "NFL total", "ML": "NFL moneyline", 
 
 
 def frame() -> pd.DataFrame:
+    """The price log, without prices set aside (quarantine: e.g. a game that never happened)."""
     with db.connect() as con:
-        return pd.read_sql_query("SELECT rowid AS rid, * FROM odds", con)
+        return pd.read_sql_query("SELECT rowid AS rid, * FROM odds WHERE quarantine IS NULL", con)
 
 
 def _match(index: dict, home, away, game_date):
@@ -42,7 +43,7 @@ def grade(nm=None, nfl_games=None, soccer_df=None) -> int:
     and total distributions turn a closing line and its prices into a cover chance at any line)."""
     with db.connect() as con:
         d = pd.read_sql_query("SELECT rowid AS rid, sport, game_date, home, away, market, selection, line, odds "
-                              "FROM odds WHERE clv IS NULL", con)
+                              "FROM odds WHERE clv IS NULL AND quarantine IS NULL", con)
     if d.empty:
         return 0
     out = []
@@ -299,9 +300,10 @@ def grade_kalshi(max_games: int = 60) -> int:
         cols = "sport, game_date, home, away, market, selection, line, odds, book"
         rows = pd.concat([
             pd.read_sql_query(f"SELECT rowid AS rid, 'odds' AS tbl, {cols} FROM odds WHERE kgraded_at IS NULL "
-                              f"AND book IN ({qs})", con, params=list(BETTABLE)),
+                              f"AND quarantine IS NULL AND book IN ({qs})", con, params=list(BETTABLE)),
             pd.read_sql_query(f"SELECT id AS rid, 'picks' AS tbl, {cols} FROM picks WHERE kgraded_at IS NULL "
-                              f"AND market != 'PROP' AND book IN ({qs})", con, params=list(BETTABLE))],
+                              f"AND quarantine IS NULL AND market != 'PROP' AND book IN ({qs})", con,
+                              params=list(BETTABLE))],
             ignore_index=True)  # player props are graded by props.grade_kalshi (their own Kalshi markets)
     if rows.empty:
         return 0

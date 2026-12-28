@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import json
 import os
 import shutil
@@ -50,15 +51,22 @@ WORKFLOW = "oddsea.yml"
 TAG = "oddsea-data"                        # the release whose files carry the data between runs
 STATE_FILES = ("betmodel.db", "last_run.pkl", "lineup_ratings.pkl")
 FILE_DIRS = ("nfl", "soccer")              # downloaded source files (re-downloadable; GitHub's cache keeps them)
-KEEP_STATES = 4                            # newest data files kept on the release (older ones are deleted)
+KEEP_STATES = 4                            # the newest data files on the release are always kept (about an hour)...
+KEEP_DAILY_DAYS = 90                       # ...plus the last one of each day (UTC) for this many days...
+#                                            ...plus the last one of each week (ISO week, UTC) before that, for good
+BACKUPS = DATA / "backups"                 # this PC's database as it was before each pull from GitHub
+KEEP_PC_BACKUPS = 3                        # the newest ones are kept, plus the last one of each day...
+KEEP_PC_DAILY_DAYS = 14                    # ...for this many days
+STALE_FAIL_H = 6                           # a failed scheduled run while the page is this old fails visibly
 SEED_EVERY_DAYS = 7                        # refresh the saved copy of the source files this often
 API = os.environ.get("ODDSEA_GITHUB_API") or "https://api.github.com"  # (override only for local tests)
 SETTINGS_KEYS = ("bankroll", "unit", "kelly_fraction", "max_stake_pct", "min_edge", "soccer_comps", "soccer_days",
                  "pick_rules", "odds_source", "props", "prop_rules", "fees")
 KINDS = {"run": "Running the model", "scores": "Updating scores and results", "history": "Rebuilding the model history"}
 # files uploaded as the code (never config.json, data/, snapshot/ or logs/)
-CODE = ("betmodel/*.py", "betmodel/*.json", "requirements.txt", "requirements-cloud.txt", "settings.json", "README.md",
-        ".gitignore", ".github/workflows/oddsea*.yml", "config.example.json", "*.bat", "betmodel.cmd")
+CODE = ("betmodel/*.py", "betmodel/*.json", "requirements.txt", "requirements-cloud.txt", "requirements-dev.txt",
+        "settings.json", "README.md", ".gitignore", ".github/workflows/oddsea*.yml", "config.example.json", "*.bat",
+        "betmodel.cmd", "tests/*.py", "pytest.ini")
 NEXT_WORKFLOW = "oddsea-next.yml"  # waits, then starts the next model run (lined up by model runs before kickoffs)
 CHAIN_H = 6                        # a kickoff within this many hours lines up the next model run...
 CHAIN_WAIT = 18                    # ...this many minutes after this one
@@ -160,15 +168,34 @@ def page_url(rp: str | None = None) -> str | None:
 _branch_cache: dict = {}
 
 
-def _branch(rp: str, tk: str | None) -> str:
-    if os.environ.get("GITHUB_REF_NAME") and in_actions():
-        return os.environ["GITHUB_REF_NAME"]
+def _default_branch(rp: str | None, tk: str | None) -> str:
+    """The repo's default branch (main): the one whose runs keep the data and publish the page."""
+    if in_actions() and os.environ.get("DEFAULT_BRANCH"):
+        return os.environ["DEFAULT_BRANCH"]
+    if not rp:
+        return "main"
     if rp not in _branch_cache:
         try:
             _branch_cache[rp] = (_gh("GET", f"/repos/{rp}", tk) or {}).get("default_branch") or "main"
         except GitHubError:
             return "main"
     return _branch_cache[rp]
+
+
+def _branch(rp: str, tk: str | None) -> str:
+    if os.environ.get("GITHUB_REF_NAME") and in_actions():
+        return os.environ["GITHUB_REF_NAME"]
+    return _default_branch(rp, tk)
+
+
+def live_branch(rp: str | None = None, tk: str | None = None) -> bool:
+    """True when this run may change OddSea's data: on the PC always; on GitHub only a run on the default branch.
+    A run on any other branch (trying a change) reads the newest data and builds the page, but saves nothing,
+    publishes nothing and lines up no next run, so a test branch can never overwrite the real data."""
+    if not in_actions():
+        return True
+    ref = os.environ.get("GITHUB_REF_NAME") or ""
+    return bool(ref) and ref == _default_branch(rp, tk)
 
 
 def _utc_iso(dt: datetime | None = None) -> str:
@@ -250,12 +277,27 @@ def _asset_time(a: dict) -> datetime | None:
 
 
 def _release(rp: str, tk: str | None = None) -> dict | None:
+    """The data release, with ALL its files: the release itself lists only some of them once there are many (the
+    daily and weekly copies kept below run past 100), so they're read page by page."""
     try:
-        return _gh("GET", f"/repos/{rp}/releases/tags/{TAG}", tk)
+        rel = _gh("GET", f"/repos/{rp}/releases/tags/{TAG}", tk)
     except GitHubError as e:
         if e.status == 404:
             return None
         raise
+    if rel and rel.get("id"):
+        everything, page = [], 1
+        try:
+            while page <= 30:
+                got = _gh("GET", f"/repos/{rp}/releases/{rel['id']}/assets?per_page=100&page={page}", tk) or []
+                everything += got
+                if len(got) < 100:
+                    break
+                page += 1
+            rel["assets"] = everything
+        except GitHubError as e:
+            print(f"  ! couldn't list every file on the data release ({e}); using the release's own list")
+    return rel
 
 
 def _ensure_release(rp: str, tk: str) -> dict:
@@ -287,6 +329,44 @@ def _prune_assets(rp: str, prefix: str, keep: int, tk: str) -> None:
             _gh("DELETE", f"/repos/{rp}/releases/assets/{a['id']}", tk)
         except GitHubError as e:
             print(f"  ! couldn't delete the old {a['name']}: {e}")
+
+
+def states_to_delete(assets: list[dict], now: datetime, keep_newest: int = KEEP_STATES,
+                     daily_days: int = KEEP_DAILY_DAYS) -> list[dict]:
+    """The saved data files that can go. Kept: the newest `keep_newest`; the last one of each UTC day for
+    `daily_days` days; the last one of each ISO week (UTC) before that, for good. A file whose name carries no
+    readable time is never deleted, and neither is one dated in the future (it's reported instead)."""
+    timed = [(a, _asset_time(a)) for a in assets]
+    dated = sorted([(a, t) for a, t in timed if t is not None and t <= now + timedelta(minutes=5)],
+                   key=lambda x: (x[1], x[0].get("name", "")))
+    keep = {a["name"] for a, _ in dated[-keep_newest:]} if keep_newest > 0 else set()
+    last_of = {}
+    for a, t in dated:  # oldest first, so each day's / week's last file ends up in last_of
+        if now - t <= timedelta(days=daily_days):
+            last_of[("day", t.date())] = a["name"]
+        else:
+            y, w, _ = t.isocalendar()
+            last_of[("week", y, w)] = a["name"]
+    keep |= set(last_of.values())
+    return [a for a, _ in dated if a["name"] not in keep]
+
+
+def _prune_states(rp: str, tk: str) -> int:
+    """Delete the data files the retention rule (states_to_delete) doesn't keep. Returns how many went."""
+    rel = _release(rp, tk)
+    states = _assets(rel, "state")
+    now = datetime.now(timezone.utc)
+    future = [a["name"] for a in states if (t := _asset_time(a)) is not None and t > now + timedelta(minutes=5)]
+    if future:
+        print(f"  ! data file(s) dated in the future, left alone: {', '.join(future)}")
+    n = 0
+    for a in states_to_delete(states, now):
+        try:
+            _gh("DELETE", f"/repos/{rp}/releases/assets/{a['id']}", tk)
+            n += 1
+        except GitHubError as e:
+            print(f"  ! couldn't delete the old {a['name']}: {e}")
+    return n
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -325,8 +405,10 @@ def _download(asset: dict, dest: Path, tk: str | None = None) -> None:
 
 
 def _prune_db(con: sqlite3.Connection) -> None:
-    """Drop what the next run doesn't need: expired API replies (a run fetches fresh ones), anything tied to
-    a key (API-Football / The Odds API, never used on GitHub), and old injury-list snapshots."""
+    """Drop what the next run doesn't need: expired API replies (a run fetches fresh ones) and anything tied to
+    a key (API-Football / The Odds API, never used on GitHub). The injury-list snapshots are kept for good (since
+    Stage 0, Dec 2026): they're what each forecast knew, and a fair re-test of a forecast needs them. Only lists
+    that changed are stored (db.save_injuries), so they stay small."""
     now, day = time.time(), 86400.0
     con.execute("DELETE FROM api_cache WHERE key LIKE 'af:%' OR key LIKE 'oddsapi:%' OR key LIKE 'snapshot:%'")
     con.execute("DELETE FROM api_cache WHERE (key LIKE 'espn:%' OR key LIKE 'fotmob:%' OR key LIKE 'openmeteo:%' OR "
@@ -336,7 +418,6 @@ def _prune_db(con: sqlite3.Connection) -> None:
     # game simulations are keyed by their inputs, which change every run: older ones are never read again
     con.execute("DELETE FROM api_cache WHERE (key LIKE 'sim:%' AND saved < ?) OR (key LIKE 'kalshi:ev:%' AND saved < ?)",
                 (now - 3 * day, now - 30 * day))
-    con.execute("DELETE FROM injuries WHERE snap_at < ?", ((datetime.now() - timedelta(days=21)).strftime("%Y-%m-%d"),))
     con.execute("DELETE FROM api_calls WHERE day < ?",
                 ((datetime.now(timezone.utc) - timedelta(days=30)).strftime("%Y-%m-%d"),))
     try:  # the prop price log: rows never graded 10 days after kickoff can't be any more; nothing older than a season
@@ -646,15 +727,32 @@ def _job(kind: str, rp: str, tk: str) -> None:
     for n in (res.notes if res is not None else []):
         print("  note:", n)
     _stamp_files()
+    bad_page = []
     if res is not None:
-        from . import snapshot
+        from . import pagecheck, snapshot
         snapshot.save(res)
         print(f"Page built: {SITE.name}/index.html ({(SITE / 'index.html').stat().st_size / 1e3:.0f} KB)")
+        bad_page = pagecheck.check_site(SITE, _secret_bits() + ([tk] if tk else []))
+        for pr in bad_page:
+            print(f"::error title=Page check failed::{pr}")
+        if not bad_page:
+            print("Page checks passed")
+    if not live_branch(rp, tk):  # a trial run on another branch: nothing is saved, published or lined up
+        print(f"Trial run on branch '{os.environ.get('GITHUB_REF_NAME')}': the page was built, but nothing was saved, "
+              f"published or lined up (only '{_default_branch(rp, tk)}' does that).")
+        _output("deploy", "false")
+        print(f"Done in {time.time() - t0:.0f}s")
+        if bad_page:
+            raise RuntimeError("the page failed its checks: " + "; ".join(bad_page[:5]))
+        return
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         out = export_state(Path(td) / _asset_name("state"))
         _upload(rel, out, tk)
         print(f"Saved {out.name} ({out.stat().st_size / 1e6:.1f} MB)")
-    _prune_assets(rp, "state", KEEP_STATES, tk)
+    gone = _prune_states(rp, tk)
+    if gone:
+        print(f"Deleted {gone} older data file(s) (kept: the newest {KEEP_STATES}, the last of each day for "
+              f"{KEEP_DAILY_DAYS} days, the last of each week before that)")
     try:
         _refresh_seed(rp, tk)
     except Exception as e:
@@ -662,6 +760,10 @@ def _job(kind: str, rp: str, tk: str) -> None:
     _keepalive()
     if kind == "run":
         _chain(res, rp, tk)
+    if bad_page:  # the run's data is saved, but the page isn't published: the last good page stays up
+        _output("deploy", "false")
+        print(f"Done in {time.time() - t0:.0f}s")
+        raise RuntimeError("the page failed its checks, so it wasn't published: " + "; ".join(bad_page[:5]))
     _output("deploy", "true" if res is not None else "false")
     print(f"Done in {time.time() - t0:.0f}s")
 
@@ -669,7 +771,7 @@ def _job(kind: str, rp: str, tk: str) -> None:
 def _chain(res, rp: str, tk: str) -> None:
     """Before kickoffs, line up the next model run CHAIN_WAIT minutes from now (GitHub skips most scheduled runs, so
     this keeps prices fresh with the PC off). The waiting run replaces any earlier one, so only one is ever in line."""
-    if not in_actions() or res is None:
+    if not in_actions() or res is None or not live_branch(rp, tk):
         return
     import pandas as pd
     from . import engine, picks as PK
@@ -687,19 +789,42 @@ def _chain(res, rp: str, tk: str) -> None:
         print(f"  ! couldn't line up the next run: {e}")
 
 
+def page_age_h(rp: str | None) -> float | None:
+    """Hours since the published page was last built (its status.json), or None when that can't be read."""
+    st = _site_status(rp)
+    built = _parse_utc((st or {}).get("built"))
+    return None if built is None else (datetime.now(timezone.utc) - built).total_seconds() / 3600
+
+
+def failure_is_visible(event: str | None, age_h: float | None, stale_h: float = STALE_FAIL_H) -> bool:
+    """Whether a failed run should fail (red on GitHub, which e-mails it) rather than pass with a warning. Runs you
+    start always fail visibly. A scheduled run that fails while the page is still fresh passes with a warning (one
+    source down for a moment shouldn't flood your inbox); once the page is `stale_h` hours old, or its age can't be
+    read, the failures have gone on too long to hide."""
+    if event != "schedule":
+        return True
+    return age_h is None or age_h >= stale_h
+
+
 def job(kind: str) -> None:
     """Inside GitHub Actions: restore the data, run, write the page, save the data back."""
     rp, tk = repo(), token()
     try:
         _job(kind, rp, tk)
     except Exception as e:
-        if os.environ.get("GITHUB_EVENT_NAME") != "schedule":
+        event = os.environ.get("GITHUB_EVENT_NAME")
+        age = page_age_h(rp) if event == "schedule" else None
+        if failure_is_visible(event, age):
+            if event == "schedule":
+                print(f"::error title=OddSea {kind} failed::{type(e).__name__}: {e} (the page is "
+                      + ("of unknown age" if age is None else f"{age:.1f} hours old") + ")")
             raise
-        # A scheduled update that fails (a data source down, say) leaves the last page and data as they were.
-        # GitHub e-mails every failed run, so it's reported as a warning instead; the next run tries again.
+        # A scheduled update that fails (a data source down, say) leaves the last page and data as they were; while
+        # the page is fresh it's a warning, and the next run tries again.
         import traceback
         traceback.print_exc()
-        print(f"::warning title=OddSea {kind} skipped::{type(e).__name__}: {e}")
+        print(f"::warning title=OddSea {kind} skipped::{type(e).__name__}: {e} (the page is {age:.1f} hours old; "
+              f"failures turn red once it's {STALE_FAIL_H} hours old)")
         _output("deploy", "false")
 
 
@@ -741,9 +866,67 @@ def _keep_pc_changes(manual: list[dict]) -> None:
         con.close()
 
 
+def _backup_time(p: Path) -> datetime | None:
+    try:  # betmodel-20261227T222607Z.db.gz
+        return datetime.strptime(p.name.split("-", 1)[1].split(".", 1)[0], "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc)
+    except (IndexError, ValueError):
+        return None
+
+
+def backups_to_delete(paths: list[Path], now: datetime, keep_newest: int = KEEP_PC_BACKUPS,
+                      daily_days: int = KEEP_PC_DAILY_DAYS) -> list[Path]:
+    """This PC's database backups that can go: kept are the newest `keep_newest` and the last one of each day
+    (UTC) for `daily_days` days. A file whose name has no readable time is never deleted."""
+    dated = sorted([(p, t) for p in paths if (t := _backup_time(p)) is not None], key=lambda x: (x[1], x[0].name))
+    keep = {p for p, _ in dated[-keep_newest:]} if keep_newest > 0 else set()
+    last_of = {}
+    for p, t in dated:
+        if now - t <= timedelta(days=daily_days):
+            last_of[t.date()] = p
+    keep |= set(last_of.values())
+    return [p for p, _ in dated if p not in keep]
+
+
+def backup_db(dest_dir: Path | None = None) -> Path | None:
+    """Copy this PC's database, compressed, into data/backups before a pull replaces it (SQLite's own backup, so
+    it's a consistent copy even while the app has the database open). Older backups are thinned out by
+    backups_to_delete. Returns the new file (None when there's no database yet)."""
+    src = DATA / "betmodel.db"
+    if not src.exists():
+        return None
+    dest_dir = dest_dir or BACKUPS
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    raw, out = dest_dir / f"betmodel-{stamp}.db.part", dest_dir / f"betmodel-{stamp}.db.gz"
+    part = out.with_name(out.name + ".part")
+    try:
+        s, d = sqlite3.connect(src, timeout=30), sqlite3.connect(raw)
+        try:
+            s.backup(d)
+        finally:
+            s.close()
+            d.close()
+        with open(raw, "rb") as fi, gzip.open(part, "wb", compresslevel=1) as fo:
+            shutil.copyfileobj(fi, fo, 1 << 20)
+        os.replace(part, out)  # only a complete file ever gets the final name
+    finally:
+        for f in (raw, part):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+    for old in backups_to_delete(list(dest_dir.glob("betmodel-*.db.gz")), datetime.now(timezone.utc)):
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return out
+
+
 def pull(force: bool = False) -> bool:
     """Copy the newest GitHub results to this PC if they're newer than what it has. True when it copied. Bets you
-    logged or deleted on this PC are kept that way (the copy replaces the whole database)."""
+    logged or deleted on this PC are kept that way (the copy replaces the whole database). The PC's database is
+    backed up first (data/backups), so a bad copy can always be undone."""
     rp, tk = repo(), token()
     states = _assets(_release(rp, tk), "state")
     if not states:
@@ -751,6 +934,10 @@ def pull(force: bool = False) -> bool:
     if not force and _read_json(STAMP).get("asset") == states[0]["name"]:
         return False
     manual = _pc_only_picks()
+    try:
+        backup_db()
+    except Exception as e:  # a pull without a backup would be the old behaviour: refuse rather than risk it
+        raise RuntimeError(f"couldn't back up this PC's database before copying GitHub's ({e}); nothing was changed")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as td:
         p = Path(td) / states[0]["name"]
         _download(states[0], p, tk)
@@ -955,7 +1142,7 @@ def setup(dry_run: bool = False, start: bool = True, force: bool = False) -> Non
         rel = _ensure_release(rp, tk)
         for p in (state, seed):
             _upload(rel, p, tk)
-        _prune_assets(rp, "state", KEEP_STATES, tk)
+        _prune_states(rp, tk)
         _prune_assets(rp, "files", 1, tk)
         STAMP.write_text(json.dumps({"asset": state.name, "pulled_at": _utc_iso(), "by": "pc"}), encoding="utf-8")
         print(f"2/4 Data uploaded to the '{TAG}' release")

@@ -27,13 +27,14 @@ OFF_WORDS = re.compile(r"POSTPONE|CANCEL|ABANDON|SUSPEND|DELAY", re.I)
 
 def played_final(st: dict, kickoff=None, sport: str = "soccer") -> bool:
     """Whether an ESPN status block (status.type: state, completed, name, shortDetail) is a game played to its end.
-    ESPN's state is 'post' for postponed, cancelled and abandoned games too (not completed, score 0-0 or blank)."""
+    ESPN's state is 'post' for postponed, cancelled and abandoned games too (not completed, score 0-0 or blank).
+    Needs a known kickoff time at least a game's length ago: without one, nothing shows it could be over."""
     if st.get("state") != "post" or st.get("completed") is False:
         return False
     if OFF_WORDS.search(" ".join(str(st.get(k) or "") for k in ("name", "description", "shortDetail", "detail"))):
         return False
     k = db._utc(kickoff)
-    return k is None or pd.Timestamp.now(tz="UTC").tz_localize(None) >= k + MIN_LENGTH.get(sport, MIN_LENGTH["soccer"])
+    return k is not None and db.now_utc() >= k + MIN_LENGTH.get(sport, MIN_LENGTH["soccer"])
 
 
 def game_state(st: dict, kickoff=None, sport: str = "soccer") -> str | None:

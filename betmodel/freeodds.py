@@ -317,24 +317,65 @@ def kalshi_soccer(comp: str, resolve) -> dict:
     return out
 
 
-def prices(comp: str, resolve, days: int = 3) -> dict:
+UNMATCHED: dict = {}  # comp -> exchange-only games left out on the last prices() call (for the run notes)
+
+
+def unmatched_note() -> str:
+    """'Exchange games left out: ...' when the last prices() calls dropped games no fixture list has."""
+    bits = [f"{comp}: " + ", ".join(f"{h} v {a}" for h, a in v[:4]) + (f" and {len(v) - 4} more" if len(v) > 4 else "")
+            for comp, v in sorted(UNMATCHED.items()) if v]
+    return ("Exchange games left out because neither ESPN nor the fixture list has them (a team name may have been "
+            "matched to the wrong club): " + "; ".join(bits)) if bits else ""
+
+
+def _in_window(t, days: int) -> bool:
+    """A kickoff the slate could show: from yesterday to `days` + 1 days ahead (slate.soccer_slate's window). An
+    exchange game further out isn't on ESPN's scoreboard or the fixture list yet and the slate would leave it off
+    anyway, so its absence there says nothing about a team matched to the wrong club."""
+    t = pd.Timestamp(t)
+    if t.tzinfo is not None:
+        t = t.tz_convert(None)
+    today = pd.Timestamp.today().normalize()
+    return today - pd.Timedelta(days=1) <= t <= today + pd.Timedelta(days=days + 1)
+
+
+def _confirm(key, approx, listed: dict, known: dict | None):
+    """(kickoff, source, estimate?) for an exchange-only game: ESPN's listing of the same teams within a day of the
+    exchange's rough time, else the fixture list's (`known`). None when neither has it."""
+    t0 = pd.Timestamp(approx)
+    near = [t for t in listed.get(key, []) if t is not None and abs(pd.Timestamp(t) - t0) <= pd.Timedelta(days=1)]
+    if near:
+        return min(near, key=lambda t: abs(pd.Timestamp(t) - t0)), "espn", False
+    k = (known or {}).get(key)
+    if k is not None and k[0] is not None and pd.notna(k[0]) and abs(pd.Timestamp(k[0]) - t0) <= pd.Timedelta(days=1):
+        return k[0], k[1], bool(k[2])
+    return None
+
+
+def prices(comp: str, resolve, days: int = 3, known: dict | None = None) -> dict:
     """DraftKings (ESPN) + Kalshi + Polymarket US for one competition, keyed (home, away) in the model's team
-    names."""
-    out = {}
+    names. Each game's 'date' is its kickoff (UTC), with 'date_src' (where that time came from) and 'date_est' (True
+    when it's only the exchange's rough time). Soccer: a game only the exchanges list is kept only when ESPN (any
+    state) or the fixture list (`known`: {(home, away): (kickoff, source, estimate?)}) has the same teams within a
+    day, and it takes that kickoff; the rest are left out (see UNMATCHED)."""
+    out, listed = {}, {}
+    UNMATCHED[comp] = []
     try:
         games = espn.scoreboard(comp, days=days)
     except Exception as e:
         print(f"  ! ESPN odds {comp}: {e}")
         games = []
     for e in games:
-        dk = e.get("dk")
-        if not dk or e.get("state") != "pre":
-            continue
         try:
             h, a = (e["home_name"], e["away_name"]) if comp == "NFL" else (resolve(e["home_name"]), resolve(e["away_name"]))
         except (SystemExit, Exception):
             continue
-        rec = out.setdefault((h, a), {"date": e["date_utc"], "h2h": {}, "spreads": {}, "totals": {}, "updated": {}})
+        listed.setdefault((h, a), []).append(e.get("date_utc"))
+        dk = e.get("dk")
+        if not dk or e.get("state") != "pre":
+            continue
+        rec = out.setdefault((h, a), {"date": e["date_utc"], "date_src": "espn", "date_est": False,
+                                      "h2h": {}, "spreads": {}, "totals": {}, "updated": {}})
         for mk in ("h2h", "spreads", "totals"):
             if dk.get(mk):
                 rec[mk]["draftkings"] = dk[mk]
@@ -348,7 +389,16 @@ def prices(comp: str, resolve, days: int = 3) -> dict:
         if rec is None:
             if k.get("date") is None:
                 continue
-            rec = out.setdefault(key, {"date": k["date"], "h2h": {}, "spreads": {}, "totals": {}, "updated": {}})
+            if comp == "NFL":  # the NFL slate prices nflverse's schedule: an exchange-only game is never used alone
+                when = (k["date"], "kalshi", True)
+            else:
+                when = _confirm(key, k["date"], listed, known)
+                if when is None:
+                    if _in_window(k["date"], days):  # further out: listed nowhere yet, and off the slate anyway
+                        UNMATCHED[comp].append(key)
+                    continue
+            rec = out.setdefault(key, {"date": when[0], "date_src": when[1], "date_est": when[2],
+                                       "h2h": {}, "spreads": {}, "totals": {}, "updated": {}})
         elif k.get("date") is not None and abs(pd.Timestamp(rec["date"]) - pd.Timestamp(k["date"])) > pd.Timedelta(days=2):
             continue  # same teams, different game
         for mk in ("h2h", "spreads", "totals"):

@@ -1576,7 +1576,7 @@ def grade_kalshi(max_rows: int = 400) -> int:
     with db.connect() as con:
         con.execute(SCHEMA)
         picks = con.execute("SELECT id, selection, odds, kref FROM picks WHERE market='PROP' AND kgraded_at IS NULL "
-                            "AND kref IS NOT NULL").fetchall()
+                            "AND kref IS NOT NULL AND quarantine IS NULL").fetchall()
         # only games that have started, oldest first (unstarted games' rows used to fill the window and stall it)
         logs = con.execute("SELECT rowid, side, odds, kref FROM prop_prices WHERE kgraded_at IS NULL AND kickoff <= ? "
                            "ORDER BY kickoff LIMIT ?", (started, max_rows)).fetchall()
