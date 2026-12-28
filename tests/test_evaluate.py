@@ -90,7 +90,7 @@ def test_soccer_elo_has_no_lookahead():
     assert len(a) == len(b) and wk.sum() > 0
     np.testing.assert_allclose(a.loc[wk, ["pH_elo", "pD_elo", "pA_elo"]], b.loc[wk, ["pH_elo", "pD_elo", "pA_elo"]])
     assert not np.allclose(a.loc[~wk, "pH_elo"], b.loc[~wk, "pH_elo"])
-    assert np.allclose(a[["pH_elo", "pD_elo", "pA_elo"]].sum(1), 1)
+    assert np.allclose(a[["pH_elo", "pD_elo", "pA_elo"]].sum(axis=1), 1)
 
 
 def test_nfl_elo_has_no_lookahead():

@@ -105,10 +105,22 @@ def status(d):
     return ui.span(when(d), class_="gstat")
 
 
-def logo(url, fallback="", lazy=True):
+ESPN_LOGOS = "https://a.espncdn.com/i/teamlogos/"
+
+
+def logo_src(url, px: int = 80):
+    """ESPN's logo files are 500 pixels square (70-150 KB each); its own image service sends them at the size shown
+    (about a tenth of the bytes). Any other address is used as it is."""
+    if url and url.startswith(ESPN_LOGOS) and url.lower().endswith(".png") and "?" not in url:
+        return f"https://a.espncdn.com/combiner/i?img=/i/teamlogos/{url[len(ESPN_LOGOS):]}&h={px}&w={px}"
+    return url
+
+
+def logo(url, fallback="", lazy=True, px: int = 80):
+    """A team's logo (px: the size fetched, about 3x the size shown for sharp phone screens)."""
     if not url:  # no logo from ESPN: a neutral badge keeps the names lined up
         return ui.span(str(fallback)[:3].upper(), class_="nologo") if fallback else ui.span()
-    return ui.tags.img(src=url, loading="lazy" if lazy else "eager", alt="")
+    return ui.tags.img(src=logo_src(url, px), loading="lazy" if lazy else "eager", decoding="async", alt="")
 
 
 def side_name(d, home_margin):
@@ -305,10 +317,131 @@ def status_bar(r):
 
 
 # ---------------------------------------------------------------------------------- game list
+def outcome_chances(d, p=None) -> list[float] | None:
+    """The chance of each result behind a game's call, in chance_parts order: the simulated games the call comes
+    from (the blend of model and market). A game under way without them: the chances saved before kickoff (the
+    NFL: the called side's saved chance and the rest). None without a prediction."""
+    from . import results as R
+    p = game_prediction(d) if p is None else p
+    if not p:
+        return None
+    s = p.get("sim")
+    if s and s.get("n"):
+        h, dr, a = s["home_wins"] / s["n"], s["ties"] / s["n"], s["away_wins"] / s["n"]
+    elif d["sport"] == "nfl":
+        if p.get("prob") is None or p.get("result") not in ("H", "A"):
+            return None
+        h = float(p["prob"]) if p["result"] == "H" else 1 - float(p["prob"])
+        a, dr = 1 - h, 0.0
+    else:
+        if engine.priced_before_kickoff(d):
+            p3 = R.blend_soccer(d.get("p_model"), d.get("sharp_1x2"))[0]
+        else:
+            r = _stored_pregame(d)
+            p3 = None if r is None else R.blend_soccer([r.p_home, r.p_draw, r.p_away], [r.m_home, r.m_draw, r.m_away])[0]
+        if p3 is None or any(x is None or pd.isna(x) for x in p3):
+            return None
+        h, dr, a = (float(x) for x in p3)
+    return [a, h] if d["sport"] == "nfl" else [h, dr, a]
+
+
+def market_chances(d) -> list[float] | None:
+    """The market's own chances (no vig), in chance_parts order; None without a market price."""
+    if d["sport"] == "nfl":
+        wk = d.get("win_market")
+        return None if wk is None or not np.isfinite(wk) else [1 - float(wk), float(wk)]
+    ps = d.get("sharp_1x2")
+    return [float(x) for x in ps] if ps and all(x is not None and np.isfinite(x) for x in ps) else None
+
+
+BET_VENUES = ("draftkings", "kalshi_buy", "polymarket_buy")  # where the user can bet
+
+
+def data_quality(d) -> dict:
+    """How complete a game's inputs were: level 'full' (market prices and the key team news), 'part' (priced, but
+    something is missing or estimated), 'none' (no market price: the model alone). Plus what it had and lacked."""
+    books = d.get("books") if d["sport"] == "nfl" else d.get("books1x2")
+    venues = [BOOKS.get(b, b) for b in BET_VENUES if b in (books or {})]
+    has_mkt = market_chances(d) is not None
+    have, lack = [], []
+    if venues:
+        have.append(", ".join(venues))
+    if d["sport"] == "nfl":
+        (have if d.get("injuries") else lack).append("ESPN injury report")
+        if d.get("weather"):
+            have.append("weather forecast")
+    else:
+        ab = d.get("absences") or {}
+        if d.get("lineup") or ab.get(d["home"]) or ab.get(d["away"]) or d.get("comp") == "EPL":
+            have.append("absences")
+        else:
+            lack.append("absences and lineups")
+    if d.get("kickoff_est"):
+        lack.append("confirmed kickoff time")
+    level = "none" if not has_mkt else "part" if lack else "full"
+    return {"level": level, "venues": venues, "have": have, "lack": lack, "priced_at": d.get("priced_at")}
+
+
+def priced_text(ts, short=False) -> str:
+    t = local(ts)
+    if t is None:
+        return ""
+    return t.strftime("%a %I:%M %p").replace(" 0", " ") if short else t.strftime("%a %d %b, %I:%M %p").replace(", 0", ", ")
+
+
+def quality_line(d):
+    """The card's last line: when its prices were taken, where, and what was missing (a dot: green complete, amber
+    something missing, grey no market)."""
+    q = data_quality(d)
+    when_ = priced_text(q["priced_at"], short=True)
+    if q["level"] == "none":
+        txt = "No market price yet: model only"
+    else:
+        n = len(q["venues"])
+        txt = (f"Prices {when_}" if when_ else "Priced") + (f" · {n} venue{'s' if n != 1 else ''}" if n else "")
+        if q["lack"]:
+            txt += " · no " + q["lack"][0]
+    title = ("Inputs: " + "; ".join(q["have"]) if q["have"] else "No inputs") + \
+            (". Missing: " + "; ".join(q["lack"]) if q["lack"] else "")
+    return ui.div(ui.span(ui.span(class_=f"qdot {q['level']}" if q["level"] != "full" else "qdot"), txt, title=title),
+                  class_="gmeta")
+
+
+def chance_strip(d, p=None):
+    """The card's chances: a thin bar split by result with each number written under it (what the call is made
+    from), and the market's chance for the called side beside it for comparison."""
+    probs = outcome_chances(d, p)
+    if probs is None:
+        return None
+    parts = chance_parts(d)
+    nums = chance_nums(probs, parts)
+    return ui.div(chance_bar(probs, parts), ui.div(*nums, class_="plab"), class_="pstrip",
+                  title="Chance of each result: the model blended with the market (what the call uses)")
+
+
+def card_line(d, p=None):
+    """Under the chances: the call (its tick or cross once final), the likeliest exact score with its own, much
+    smaller, chance, and the market's chance for the same result."""
+    from . import results as R
+    p = game_prediction(d) if p is None else p
+    if not p:
+        return ui.div(ui.span("No prediction: no prices yet", class_="muted"), class_="gline")
+    sc, sp = p.get("score_text"), p.get("score_prob")
+    left = ui.span(ui.tags.b(R.result_words(p)), ui.span(class_="pmark"),
+                   *([f" · likeliest score {sc}", f" ({sp:.1%})" if sp is not None else ""] if sc else []))
+    mk = market_chances(d)
+    idx = {k: n for n, (k, _) in enumerate(chance_parts(d))}.get({"H": "h", "D": "d", "A": "a"}.get(p.get("result")))
+    right = "Market: no price yet" if mk is None else f"Market {pct(mk[idx])}" if idx is not None else ""
+    return ui.div(left, ui.span(right, title="The market's own chance (no vig) for the same result"), class_="gline")
+
+
 def game_card(i, d, active, onclick=None, sheet=None):
     """onclick: override for the static snapshot page (default talks to the live Shiny app). sheet: the id of the
     game's bet sheet, opened by tapping its bet line, with onclick as its game page button (the phone page: the
-    sheet on the game's own page). Default: the app's game list keeps one per game (list_sheets)."""
+    sheet on the game's own page). Default: the app's game list keeps one per game (list_sheets).
+    The card: league and kickoff, the teams (live score once under way), the chance of each result as a split bar
+    with its numbers, the likeliest exact score kept apart from them, the market's view, the bet and its label,
+    and when and where it was priced."""
     h, a = team_meta(d, "home"), team_meta(d, "away")
     st = (d.get("espn") or {}).get("state")
     show_score = st in ("in", "post")
@@ -327,25 +460,20 @@ def game_card(i, d, active, onclick=None, sheet=None):
         return ui.div(logo(t["logo"], t["abbr"]), ui.span(t["name"], class_="nm"), ui.span(t["rec"], class_="rec"),
                       ui.span(t["score"] if show_score and t["score"] is not None else "", class_="sc",
                               **{"data-side": side}), class_="trow lose" if side == loser else "trow")
-    pred = ui.span(ui.tags.b("Prediction (blend): "), pred_text(d), ui.span(class_="pmark"))
-    sl = sim_lines(d)
-    sim_txt = f"Sim {sl['spread']}" if sl else None
-    if d["sport"] == "nfl":
-        mk = d.get("mu_market")
-        books = (f"DK {fav_line(d, sl['dk']['home_pt'])}" if sl and sl.get("dk") else
-                 f"Market {side_name(d, mk)}" if mk is not None else "Market -")
-    else:
-        ps = d.get("sharp_1x2")
-        books = f"Market {pct(ps[0])} / {pct(ps[1])} / {pct(ps[2])}" if ps else "Market -"
-    line = ui.div(pred, ui.span(" · ".join(x for x in (sim_txt, books) if x)), class_="gline")
+    p = game_prediction(d)
     (first, fs), (second, ss) = ((a, "away"), (h, "home")) if d["sport"] == "nfl" else ((h, "home"), (a, "away"))
     gid = engine.game_id(d)
-    return ui.div(ui.div(*top, class_="gtop"), row(first, fs), row(second, ss), line,
+    return ui.div(ui.div(*top, class_="gtop"), row(first, fs), row(second, ss), chance_strip(d, p), card_line(d, p),
                   best_line(d, sheet or sheet_id("l", gid), onclick if sheet else None),
                   half_line(d, sheet_id("h", gid) if sheet else sheet_id("lh", gid), onclick if sheet else None),
+                  quality_line(d),
                   class_="gcard active" if active else "gcard",
                   onclick=onclick or (f"bmActive({i}); " + click("pick_game", str(i)) + OPEN), id=f"c{i}",
-                  **{"data-comp": d["comp"], "data-kind": game_kind(d)})
+                  tabindex="0", role="button",
+                  **{"data-comp": d["comp"], "data-kind": game_kind(d), "data-tap": "",
+                     "data-q": f"{h['name']} {a['name']} {d['home']} {d['away']} {COMP_NAMES.get(d['comp'], d['comp'])}"
+                     .lower(),
+                     "aria-label": f"{a['name']} at {h['name']}" if d["sport"] == "nfl" else f"{h['name']} v {a['name']}"})
 
 
 # phones: the game page opens full-screen over the list (desktop shows it beside the list)
@@ -364,17 +492,62 @@ def detail_header(d):
                  ui.div(status(d), class_="when"),
                  ui.div(COMP_NAMES.get(d["comp"], d["comp"]), class_="when"), class_="hmid")
 
-    def tm(t):
-        return ui.div(logo(t["logo"], t["abbr"], lazy=False), ui.div(t["name"], class_="big"),
+    def tm(t):  # lazy: a game page that isn't showing (the phone page keeps them hidden) fetches nothing
+        return ui.div(logo(t["logo"], t["abbr"], px=160), ui.div(t["name"], class_="big"),
                       ui.div(t["rec"], class_="rec"), class_="hteam")
     return ui.div(tm(left), mid, tm(right), class_="dhead")
 
 
 def prob_bar(parts):
-    """parts: [(label, prob, color)]. Narrow segments show just the % (the label wouldn't fit on a phone)."""
+    """parts: [(label, prob, color)]: a thin split bar (the numbers are written beside it, never on the colour)."""
     return ui.div(*[ui.div(f"{lab} {pct(p)}" if p >= 0.2 else pct(p) if p >= 0.09 else "",
                            style=f"width:{100 * p:.1f}%;background:{c}", title=f"{lab} {pct(p, 1)}")
                     for lab, p, c in parts], class_="bar")
+
+
+def chance_parts(d) -> list[tuple[str, str]]:
+    """The results in the order a game's bars show them, with their colour class: soccer home / draw / away, the
+    NFL away / home (its pages read 'away @ home')."""
+    if d["sport"] == "nfl":
+        return [("a", d["away"]), ("h", d["home"])]
+    return [("h", d["home"]), ("d", "Draw"), ("a", d["away"])]
+
+
+def chance_bar(probs, parts, cls="pbar"):
+    return ui.div(*[ui.tags.i(class_=k, style=f"width:{100 * max(p, 0):.1f}%", title=f"{nm} {pct(p, 1)}")
+                    for (k, nm), p in zip(parts, probs)], class_=cls)
+
+
+def chance_nums(probs, parts):
+    """The numbers under a bar, left to right as its segments (name and chance; text never sits on the colour)."""
+    return [ui.span(f"{nm} ", ui.tags.b(pct(p))) for (k, nm), p in zip(parts, probs)]
+
+
+def chance_rows(d, rows):
+    """A game page's chances, one labelled row per stream: rows = [(name, what it is, probs in chance_parts
+    order)], under one legend."""
+    parts = chance_parts(d)
+    leg = ui.div(*[ui.span(ui.tags.i(class_=f"seg {k}"), nm) for k, nm in parts], class_="plegend")
+    out = [leg]
+    for name, sub, probs in rows:
+        if probs is None or any(p is None or not np.isfinite(p) for p in probs):
+            continue
+        out.append(ui.div(ui.div(name, ui.tags.small(sub) if sub else None, class_="who"),
+                          chance_bar(probs, parts), ui.div(*chance_nums(probs, parts), class_="nums"), class_="prow"))
+    return out
+
+
+def dist_rows(items, note=None):
+    """A ranked list as bars: items = [(label, chance, colour class h / d / a)], widths relative to the largest."""
+    items = [x for x in items if x[1] is not None and np.isfinite(x[1])]
+    if not items:
+        return None
+    mx = max(p for _, p, _ in items) or 1
+    cells = []
+    for lab, p, k in items:
+        cells += [ui.span(lab, class_="l"), ui.div(ui.tags.i(class_=k, style=f"width:{100 * p / mx:.1f}%"), class_="t"),
+                  ui.span(pct(p, 1), class_="p")]
+    return ui.div(ui.div(*cells, class_="dist"), ui.div(note, class_="note") if note else None)
 
 
 def fav_line(d, home_line, names=False):
@@ -531,6 +704,134 @@ def _stored_pregame(d):
         _PRE["rows"] = {(r.sport, r.game_date, r.home, r.away): r for r in p.itertuples()}
         _PRE["mtime"] = m
     return _PRE["rows"].get((d["sport"], pd.Timestamp(d["date"]).strftime("%Y-%m-%d"), d["home"], d["away"]))
+
+
+_LEDGER = {"mtime": None, "by": {}}
+
+
+def _forecast_log(d) -> list[dict]:
+    """This game's forecasts in the ledger, oldest first. A run adds one only when the forecast moved (ledger.py:
+    chances 2 points, the call or the bet), so the list is the forecast's history as it was issued."""
+    from . import ledger as L
+    try:
+        m = db.DB_PATH.stat().st_mtime
+    except OSError:
+        return []
+    if _LEDGER["mtime"] != m:
+        by = {}
+        try:
+            for e in L.rows(entry_type="forecast"):
+                by.setdefault(e["event_id"], []).append(e)
+        except Exception:  # an older database without the ledger: no history, never a broken page
+            by = {}
+        _LEDGER["by"], _LEDGER["mtime"] = by, m
+    return _LEDGER["by"].get(L.event_id(d["sport"], pd.Timestamp(d["date"]).strftime("%Y-%m-%d"), d["home"], d["away"]), [])
+
+
+def _hours_before(h) -> str:
+    if h is None or not np.isfinite(h):
+        return ""
+    if h < 0:
+        return "after kickoff"
+    return f"{h * 60:.0f} min before kickoff" if h < 1 else f"{h:.0f} h before kickoff" if h < 48 else f"{h / 24:.0f} days before"
+
+
+def history_section(d):
+    """How the forecast moved: each version the ledger kept (newest first) with the blend's chances, the change in
+    the called result's chance since the version before, the call and the bet."""
+    log = _forecast_log(d)
+    if not log:
+        return None
+    parts = chance_parts(d)
+    keys = {"h": "home", "d": "draw", "a": "away"}
+    vers = []
+    for e in log:
+        try:
+            pl = json.loads(e["payload"]) if isinstance(e["payload"], str) else (e["payload"] or {})
+        except ValueError:
+            continue
+        b = (pl.get("streams") or {}).get("blend") or {}
+        if d["sport"] == "nfl":
+            ph = b.get("home")
+            probs = None if ph is None else [1 - ph, ph]
+        else:
+            probs = [b.get(keys[k]) for k, _ in parts]
+            probs = None if any(x is None for x in probs) else probs
+        vers.append((e, probs, pl.get("call") or {}, pl.get("bet") or {}))
+    rows = []
+    for n in range(len(vers) - 1, max(-1, len(vers) - 9), -1):
+        e, probs, call, bet = vers[n]
+        chg = None
+        idx = {k: i for i, (k, _) in enumerate(parts)}.get({"H": "h", "D": "d", "A": "a"}.get(call.get("result")))
+        if n > 0 and probs and vers[n - 1][1] and idx is not None:
+            chg = probs[idx] - vers[n - 1][1][idx]
+        ch_txt = " / ".join(pct(p) for p in probs) if probs else "-"
+        chg_txt = "" if chg is None else "0 pts" if abs(chg) < 0.005 else f"{100 * chg:+.0f} pts"
+        lab = KIND_LABEL.get(bet.get("label"), "") if bet else ""
+        try:
+            btxt = engine.describe_bet({**bet, "home": d["home"], "away": d["away"]}) if bet.get("market") else ""
+        except Exception:
+            btxt = ""
+        rows.append(ui.tags.tr(  # data-l: each cell's heading, shown beside it on a phone (no table header there)
+            ui.tags.td(priced_text(e.get("as_of_utc"), short=True) or "-",
+                       ui.tags.small(_hours_before(e.get("horizon_h")) + (" · from the records" if e.get("kind") == "imported"
+                                                                         else ""))),
+            ui.tags.td(ch_txt, **{"data-l": " / ".join(nm for _, nm in parts)}),
+            ui.tags.td(chg_txt, class_="" if chg is None or abs(chg) < 0.005 else "up" if chg > 0 else "down",
+                       **({"data-l": "Change"} if chg_txt else {})),
+            ui.tags.td(call.get("text") or "-", ui.tags.small(f"{call['prob']:.0%}") if call.get("prob") is not None else None,
+                       **{"data-l": "Call"}),
+            ui.tags.td(ui.span(lab, class_=f"kchip {bet.get('label')}") if lab else "-", ui.tags.small(btxt) if btxt else None,
+                       **{"data-l": "Bet"})))
+    head = " / ".join(nm for _, nm in parts)
+    return ui.div(ui.h6(f"Forecast history ({len(vers)} version{'s' if len(vers) != 1 else ''})"),
+                  ui.tags.table(ui.tags.thead(ui.tags.tr(ui.tags.th("As of"), ui.tags.th(f"Chances ({head})"),
+                                                         ui.tags.th("Change"), ui.tags.th("Call"), ui.tags.th("Bet"))),
+                                ui.tags.tbody(*rows), class_="bk fhist"),
+                  ui.div("Blend of model and market. A run adds a version only when a chance moves 2 points or the call "
+                         "or bet changes; earlier versions are never rewritten (the forecast ledger, Results tab). "
+                         "Change: the called result's chance against the version before.", class_="note"),
+                  class_="sect")
+
+
+def sources_section(d):
+    """Where this game's numbers came from and when: prices (time and venues), kickoff time, team news, weather."""
+    q = data_quality(d)
+    items = []
+
+    def item(k, ok, txt):
+        items.extend([ui.tags.dt(k), ui.tags.dd(ui.span("✓ " if ok else "– ", class_="st" if ok else "st no"), txt)])
+    pt = priced_text(q["priced_at"])
+    started = not engine.priced_before_kickoff(d)
+    item("Prices", q["level"] != "none",
+         (f"{pt}" + (" (the last run before kickoff)" if started else "") if pt else "time not recorded") + " · " +
+         (", ".join(q["venues"]) if q["venues"] else "no venue you can bet at priced it"))
+    sharp = [BOOKS.get(b, b).replace(" (sharp)", "") for b in SHARP_ONLY
+             if b in ((d.get("books") if d["sport"] == "nfl" else d.get("books1x2")) or {})]
+    item("Market (no vig)", market_chances(d) is not None,
+         ("the exchanges' mid prices: " + ", ".join(sharp)) if sharp else
+         "from this run's prices, margin taken out" if market_chances(d) is not None else "none yet: the model alone")
+    src = {"espn": "ESPN"}.get(str(d.get("kickoff_src") or ""), str(d.get("kickoff_src") or "") or "schedule")
+    item("Kickoff", not d.get("kickoff_est"), f"{when(d)} · {'estimated' if d.get('kickoff_est') else 'from ' + src}")
+    if d["sport"] == "nfl":
+        inj = d.get("injuries") or {}
+        item("Injuries", bool(inj), "ESPN's injury report at the time of the prices" if inj else "no report on this run")
+        w = d.get("weather")
+        item("Weather", bool(w), "forecast for the kickoff hour" + (" (indoors)" if w and (w.get("roof") or "") in ("dome", "closed")
+                                                                     else "") if w else "no forecast")
+    else:
+        ab = d.get("absences") or {}
+        has = bool(d.get("lineup") or ab.get(d["home"]) or ab.get(d["away"]) or d.get("comp") == "EPL")
+        lu = (d.get("lineup") or {}).get("type")
+        item("Absences", has, ("FPL (Premier League)" if d.get("comp") == "EPL" else "FotMob") if has
+             else "not available on this run (FotMob isn't answering automated requests)")
+        item("Lineups", lu == "confirmed", "confirmed" if lu == "confirmed" else "predicted" if lu else "not confirmed")
+        hv = d.get("halves") or {}
+        if hv:
+            item("Half markets", True, "Kalshi")
+    return ui.div(ui.h6("Sources and freshness"), ui.tags.dl(*items, class_="srcs"),
+                  ui.div("Times are when the run read each source. Prices move; a bet is only good at the price shown "
+                         "or better.", class_="note"), class_="sect")
 
 
 def game_prediction(d, blend: bool = True):
@@ -758,8 +1059,9 @@ def best_line(d, sid=None, nav=None):
         return ui.div(ui.span(bb["label"], class_="kchip away"), ui.span(bb["away_short"].capitalize(), class_="bb"),
                       ui.span(f"skip {bb['bet']} {bb['price']}", class_="bm"), result_chip(d), why,
                       class_="bline tap" if sid else "bline", **tap)
-    # least-bad: likely, but the price charges for it (its value is shown, so 'likely' isn't mistaken for 'good')
-    extra = f"{bb['prob']:.0%} likely · value {O.spct(bb['edge'])}" if bb["kind"] == "neg" else f"edge {O.spct(bb['edge'])}"
+    # least-bad: likely, but the price charges for it (its value is shown, so 'likely' isn't mistaken for 'good').
+    # The chance is the model's own ("model"), which can differ from the blended chances on the card above it.
+    extra = f"model {bb['prob']:.0%} · value {O.spct(bb['edge'])}" if bb["kind"] == "neg" else f"edge {O.spct(bb['edge'])}"
     return ui.div(ui.span(bb["label"], class_=f"kchip {bb['kind']}"),
                   ui.span(f"{bb['bet']} {bb['price']}", class_="bb"),
                   ui.span(f"{bb['book']} · {extra}", class_="bm"), result_chip(d), why,
@@ -1549,15 +1851,12 @@ def nfl_detail(d, unit):
         ui.div(sub, class_="sub"), weather_line(d), verdict_nfl(d), class_="headline")
 
     wm, wk, wf = d["win_model"], d.get("win_market"), d.get("win_fair")
+    two = lambda p: None if p is None else [1 - p, p]  # away / home, as the bars read
     bars = ui.div(ui.h6("Win probability"),
-                  ui.div("Model (market-anchored ratings)", class_="barlabel"),
-                  prob_bar([(A, 1 - wm, "var(--c-away)"), (H, wm, "var(--c-home)")]),
-                  *([ui.div("Market (no vig)", class_="barlabel"),
-                     prob_bar([(A, 1 - wk, "var(--c-away)"), (H, wk, "var(--c-home)")])]
-                    if wk is not None else []),
-                  *([ui.div("Blend: model + market (used for the prediction and the prices)", class_="barlabel"),
-                     prob_bar([(A, 1 - wf, "var(--c-away)"), (H, wf, "var(--c-home)")])]
-                    if wk is not None and wf is not None else []), class_="sect")
+                  *chance_rows(d, [("Model", "market-anchored ratings", two(wm)),
+                                   ("Market", "no vig", two(wk)),
+                                   ("Blend", "used for the call and prices", two(wf) if wk is not None else None)]),
+                  class_="sect")
 
     rows_s, rows_t, rows_m = [], [], []
     for b in ordered_books(d["books"]):
@@ -1599,11 +1898,12 @@ def nfl_detail(d, unit):
                                      ui.tags.th(H if title != "Total" else "Under"), ui.tags.th("EV"))),
             ui.tags.tbody(*rows), class_="bk"), ui.div(note, class_="note") if note else None, class_="sect")
 
-    mx = max(p for _, p in d["top_margins"]) or 1
-    margins = ui.div(ui.h6("Most likely final margins"), *[
-        ui.div(ui.span(("Tie" if k == 0 else f"{H if k > 0 else A} by {abs(k)}"), class_="lbl"),
-               ui.div(class_="fill", style=f"width:{180 * p / mx:.0f}px"), ui.span(pct(p, 1)), class_="mbar")
-        for k, p in d["top_margins"]], class_="sect")
+    margins = ui.div(ui.h6("Most likely final margins"),
+                     dist_rows([("Tie" if k == 0 else f"{H if k > 0 else A} by {abs(k)}", p, "d" if k == 0 else "h" if k > 0
+                                 else "a") for k, p in d.get("top_margins") or []],
+                               "The chance of that exact margin, from the model's margin distribution; each is small, "
+                               "and they are not the chance of winning."),
+                     class_="sect") if d.get("top_margins") else None
 
     def injcol(team, side):
         qb, qv = d["qbs"][side]
@@ -1622,7 +1922,7 @@ def nfl_detail(d, unit):
                   "totals 15% / 85%, the mixes that tested best against closing lines. Positive EV in green.", class_="note")
     return ui.div(BACK, detail_header(d), head, reco_box(d, unit), bars, sim_section(d),
                   table("Spread", rows_s), table("Total", rows_t), table("Moneyline", rows_m),
-                  props_board(d), margins, inj, note, class_="detail")
+                  props_board(d), margins, inj, history_section(d), sources_section(d), note, class_="detail")
 
 
 def sim_pick(x) -> dict:
@@ -1955,14 +2255,9 @@ def soccer_detail(d, unit):
                f"fair Asian handicap {H} {d['ah_line']:+.2f}, fair total {d['total_line']:.2f} goals.", class_="sub"),
         lineup_line(d, hn, an), verdict_soccer(d, hn, an), class_="headline")
     bars = ui.div(ui.h6("Result probability"),
-                  ui.div("Model (market-anchored ratings)", class_="barlabel"),
-                  prob_bar([(H, pm[0], "var(--c-home)"), ("Draw", pm[1], "var(--c-draw)"), (A, pm[2], "var(--c-away)")]),
-                  *([ui.div("Market (no vig)", class_="barlabel"),
-                     prob_bar([(H, ps[0], "var(--c-home)"), ("Draw", ps[1], "var(--c-draw)"),
-                               (A, ps[2], "var(--c-away)")])] if ps else []),
-                  *([ui.div("Blend: model + market (used for the prediction and the prices)", class_="barlabel"),
-                     prob_bar([(H, pf[0], "var(--c-home)"), ("Draw", pf[1], "var(--c-draw)"),
-                               (A, pf[2], "var(--c-away)")])] if ps and pf else []),
+                  *chance_rows(d, [("Model", "market-anchored ratings", list(pm) if pm else None),
+                                   ("Market", "no vig", list(ps) if ps else None),
+                                   ("Blend", "used for the call and prices", list(pf) if ps and pf else None)]),
                   class_="sect")
     r1 = []
     for b in ordered_books(d["books1x2"]):
@@ -1986,10 +2281,12 @@ def soccer_detail(d, unit):
         ui.tags.thead(ui.tags.tr(ui.tags.th("Book"), ui.tags.th("Over 2.5"), ui.tags.th("Under 2.5"))),
         ui.tags.tbody(*r2), class_="bk"), class_="sect") if r2 else None
     extra = ui.div(ui.h6("Other markets (model)"),
-                   ui.div(f"Both teams to score {pct(d['btts'])}  -  Over 1.5 {pct(d['ou'][1.5])}  -  "
+                   ui.div(f"Both teams to score {pct(d['btts'])}  ·  Over 1.5 {pct(d['ou'][1.5])}  ·  "
                           f"Over 3.5 {pct(d['ou'][3.5])}"),
-                   ui.div(ui.div("Most likely scores (exact, blended with the market)", class_="barlabel"),
-                          ui.div(*[ui.span(f"{x}-{y}  {pct(p, 1)}") for x, y, p in d["scores"]], class_="scores")),
+                   ui.div(ui.div(f"Most likely exact scores ({H} first, blended with the market)", class_="barlabel"),
+                          dist_rows([(f"{x}-{y}", p, "h" if x > y else "a" if y > x else "d") for x, y, p in d["scores"]],
+                                    "The chance of that exact score: much smaller than the chance of the result it "
+                                    "belongs to (Result probability above).")),
                    class_="sect")
 
     lu = d.get("lineup")
@@ -2037,7 +2334,8 @@ def soccer_detail(d, unit):
         hs = None
     hpick = bool((d.get("halves") or {}).get("pick"))
     return ui.div(BACK, detail_header(d), head, reco_box(d, unit), hs if hpick else None, bars, sim_section(d), t1, t2,
-                  t3, extra, None if hpick else hs, soccer_props_board(d), avail, note, class_="detail")
+                  t3, extra, None if hpick else hs, soccer_props_board(d), avail, history_section(d), sources_section(d),
+                  note, class_="detail")
 
 
 SOCCER_PROP_TABS = [("goal", "Goals"), ("assist", "Assists"), ("soa", "Goal or assist"), ("shots", "Shots"),

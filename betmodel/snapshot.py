@@ -7,6 +7,7 @@ import base64
 import collections
 import json
 import os
+import re
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -20,11 +21,59 @@ OUT = Path(__file__).resolve().parent.parent / "snapshot" / "index.html"
 # styles: theme.T.CSS (the same stylesheet as the app, including the phone-page app bar)
 
 JS = """
+// ---- parts of the page loaded when first opened (each game's page, the bigger tabs): g/<build>/<name>.js files
+// that call bmPanel(id, html). Script files load from file:// too (a saved copy), where fetch() would be refused.
+var BMF = {}, BMQ = {};
+function bmLoad(el, cb){
+  var src = el && el.getAttribute('data-src');
+  if (!src) { if (cb) cb(); return; }
+  (BMQ[src] = BMQ[src] || []).push(cb);
+  if (BMF[src] === 'loading') return;
+  BMF[src] = 'loading';
+  el.innerHTML = '<div class="lazy-wait" role="status"><span class="spin" aria-hidden="true"></span>Loading…</div>';
+  var s = document.createElement('script'); s.src = src; s.async = true;
+  s.onerror = function(){ BMF[src] = 'error'; BMQ[src] = []; s.remove();
+    function msg(){ el.innerHTML = '<div class="lazy-wait" role="alert">This part of the page couldn’t load. Check the ' +
+      'connection and try again.<br><button class="btn btn-default" type="button" onclick="bmRetry(this)">Try again</button> ' +
+      '<button class="btn btn-default" type="button" onclick="OSRun.reload()">Load the newest page</button></div>'; }
+    var C = window.OS || {};
+    if (location.protocol === 'file:' || !C.build || !window.fetch) return msg();
+    // a newer page has been published since this one opened (its parts replace these): open the same view there
+    fetch('status.json?t=' + Date.now(), {cache: 'no-store'}).then(function(r){ return r.ok ? r.json() : null; })
+      .then(function(st){ var tried = null; try { tried = sessionStorage.getItem('oddsea-tried'); } catch (e) {}
+        if (st && st.build && st.build !== C.build && tried !== st.build && window.OSRun) {
+          el.innerHTML = '<div class="lazy-wait" role="status"><span class="spin" aria-hidden="true"></span>' +
+            'Newer results are out: opening this there…</div>';
+          return OSRun.reload(st.build); }
+        msg(); }).catch(msg); };
+  document.head.appendChild(s);
+}
+function bmRetry(b){ var el = b.closest('[data-src]'); if (el) { BMF[el.getAttribute('data-src')] = null; bmLoad(el); } }
+function bmPanel(id, html){
+  var el = document.getElementById(id); if (!el) return;
+  var src = el.getAttribute('data-src');
+  el.innerHTML = html; el.removeAttribute('data-src');
+  el.querySelectorAll('script').forEach(function(o){ var n = document.createElement('script');   // run its scripts
+    for (var k = 0; k < o.attributes.length; k++) n.setAttribute(o.attributes[k].name, o.attributes[k].value);
+    n.text = o.text; o.parentNode.replaceChild(n, o); });
+  if (src) BMF[src] = 'done';
+  if (window.BMLive) BMLive.panel(id);   // live scores already fetched: write them into the new part
+  var q = (src && BMQ[src]) || []; if (src) BMQ[src] = []; q.forEach(function(f){ if (f) f(); });
+}
+// a bet sheet whose game page isn't loaded yet: load that page, then open the sheet (theme.PAGE_JS bmSheet)
+window.bmSheetWait = function(id, cb){
+  var i = (window.BMS || {})[id], d = i == null ? null : document.getElementById('d' + i);
+  if (!d || !d.getAttribute('data-src')) return false;
+  bmLoad(d, cb); return true;
+};
 function tab(id, b){ document.querySelectorAll('.sec').forEach(s=>s.classList.remove('on'));
-  document.getElementById(id).classList.add('on'); document.querySelectorAll('.tabs button').forEach(x=>x.classList.remove('on'));
-  b.classList.add('on'); document.body.classList.remove('show-detail'); window.scrollTo(0,0); }
+  var s = document.getElementById(id); s.classList.add('on');
+  document.querySelectorAll('.tabs button').forEach(x=>{ x.classList.remove('on'); x.removeAttribute('aria-current'); });
+  b.classList.add('on'); b.setAttribute('aria-current', 'page');
+  document.body.classList.remove('show-detail'); window.scrollTo(0,0);
+  s.querySelectorAll('.lazytab[data-src]').forEach(e=>bmLoad(e)); }
 function pick(i){ document.querySelectorAll('.dsnap').forEach(e=>e.style.display='none');
-  var d=document.getElementById('d'+i); if(d) d.style.display='block';
+  var d=document.getElementById('d'+i); if(d) { d.style.display='block'; bmLoad(d); }
   document.querySelectorAll('.gcard').forEach(e=>e.classList.remove('active'));
   var c=document.getElementById('c'+i); if(c) c.classList.add('active'); }
 function show(i){ pick(i); document.body.classList.add('show-detail');
@@ -33,27 +82,59 @@ function openGame(i){ resetF(); tab('games', document.getElementById('tabgames')
 function hsport(s, b){ document.querySelectorAll('.hchips button').forEach(x=>x.classList.remove('on')); b.classList.add('on');
   document.getElementById('h_nfl').style.display = s==='nfl'?'':'none';
   document.getElementById('h_soccer').style.display = s==='soccer'?'':'none'; }
-var F = {lg: 'ALL', k: 'ALL'};   // the game list's two filters: league and label (Recommended / Lean / ...)
+// the game list: league and label filters, a search box, best-first or kickoff order; games under way or finished
+// sit in their own box, closed until opened (or a search finds one there)
+var F = {lg: 'ALL', k: 'ALL', q: '', sort: 'best', open: false};
 function applyF(){
-  var n = {ALL: 0}, cards = document.querySelectorAll('#game_list .gcard'), first = null;
-  cards.forEach(c=>{ var inLg = F.lg==='ALL' || c.dataset.comp===F.lg;
-    if (inLg) { n.ALL++; n[c.dataset.kind] = (n[c.dataset.kind]||0) + 1; }
-    var on = inLg && (F.k==='ALL' || c.dataset.kind===F.k);
-    c.style.display = on ? '' : 'none'; if (on && first===null) first = c; });
+  var n = {ALL: 0}, first = null, any = 0, box = document.getElementById('donebox');
+  if (box) { var op = F.open || !!F.q; box.classList.toggle('open', op);
+    var bt = box.querySelector('.donebtn'); if (bt) bt.setAttribute('aria-expanded', op ? 'true' : 'false'); }
+  document.querySelectorAll('#game_list .gcard').forEach(c=>{
+    var inLg = F.lg==='ALL' || c.dataset.comp===F.lg, inQ = !F.q || (c.dataset.q || '').indexOf(F.q) >= 0;
+    if (inLg && inQ) { n.ALL++; n[c.dataset.kind] = (n[c.dataset.kind]||0) + 1; }
+    var on = inLg && inQ && (F.k==='ALL' || c.dataset.kind===F.k);
+    c.style.display = on ? '' : 'none';
+    if (on) { any++; if (first===null && !c.closest('.donebox:not(.open)')) first = c; } });
   document.querySelectorAll('#games .kchips button').forEach(b=>{ var s=b.querySelector('.n'); if(s) s.textContent = n[b.dataset.k]||0; });
-  document.querySelectorAll('#game_list .daygroup').forEach(h=>{ var x=h.nextElementSibling, c=0;
-    while(x && !x.classList.contains('daygroup')){ if(x.classList.contains('gcard') && x.style.display!=='none') c++; x=x.nextElementSibling; }
-    h.style.display = c?'':'none'; var s=h.querySelector('.n'); if(s) s.textContent = c; });
-  var e=document.getElementById('kempty'); if(e) e.style.display = first ? 'none' : '';
+  document.querySelectorAll('#game_list .ggroup').forEach(g=>{ var c = 0;
+    g.querySelectorAll('.gcard').forEach(x=>{ if (x.style.display!=='none') c++; });
+    g.style.display = c ? '' : 'none'; var s=g.querySelector('.n'); if(s) s.textContent = c; });
+  var e=document.getElementById('kempty'); if(e) e.style.display = any ? 'none' : '';
   var act=document.querySelector('#game_list .gcard.active');   // keep the open game one the list still shows
   if (first && (!act || act.style.display==='none')) pick(first.id.slice(1)); }
-function league(l, b){ document.querySelectorAll('#games .lchips button').forEach(x=>x.classList.remove('on')); b.classList.add('on');
-  F.lg = l; applyF(); }
-function kindf(k, b){ document.querySelectorAll('#games .kchips button').forEach(x=>x.classList.remove('on')); b.classList.add('on');
-  F.k = k; applyF(); }
-function resetF(){ if (F.lg==='ALL' && F.k==='ALL') return;   // opening a game from another tab: show the whole list
-  var l=document.querySelector('#games .lchips button'), k=document.querySelector('#games .kchips button');
-  if (l) league('ALL', l); if (k) kindf('ALL', k); }
+function league(l, b){ document.querySelectorAll('#games .lchips button').forEach(x=>{ x.classList.remove('on'); x.setAttribute('aria-pressed', 'false'); });
+  b.classList.add('on'); b.setAttribute('aria-pressed', 'true'); F.lg = l; applyF(); }
+function kindf(k, b){ document.querySelectorAll('#games .kchips button').forEach(x=>{ x.classList.remove('on'); x.setAttribute('aria-pressed', 'false'); });
+  b.classList.add('on'); b.setAttribute('aria-pressed', 'true'); F.k = k; applyF(); }
+function gfind(v){ F.q = String(v || '').trim().toLowerCase(); applyF(); }
+function bmDone(){ F.open = !F.open; applyF(); }
+function sortG(k, b){
+  F.sort = k; b.parentNode.querySelectorAll('button').forEach(x=>{ x.classList.toggle('on', x===b); x.setAttribute('aria-pressed', x===b ? 'true' : 'false'); });
+  var up = document.getElementById('upnext'); if (!up) return;
+  var flat = up.querySelector('.flatg'), cards = Array.prototype.slice.call(up.querySelectorAll('.gcard'));
+  cards.sort((a, c)=> k==='ko' ? ((a.dataset.ko || 'z').localeCompare(c.dataset.ko || 'z') || a.dataset.o - c.dataset.o) : a.dataset.o - c.dataset.o);
+  cards.forEach(c=>{ var g = k==='ko' ? flat : up.querySelector('.ggroup[data-g="' + c.dataset.g + '"]'); if (g) g.appendChild(c); });
+  up.classList.toggle('bytime', k==='ko'); applyF(); }
+function resetF(){   // opening a game from another tab: show the whole list
+  if (F.lg==='ALL' && F.k==='ALL' && !F.q) return;
+  var l=document.querySelector('#games .lchips button'), k=document.querySelector('#games .kchips button'), q=document.getElementById('gsearch');
+  if (q) q.value = ''; F.q = '';
+  if (l) league('ALL', l); if (k) kindf('ALL', k); applyF(); }
+// how old the prices are, kept current while the page is open (the strip under the filters)
+function bmAge(){
+  var el = document.getElementById('pxage'), dot = document.getElementById('pxdot'), C = window.OS || {};
+  if (!el || !C.ran) return;
+  var m = Math.max(0, Math.round((Date.now() - new Date(C.ran).getTime()) / 60000));
+  el.textContent = m < 1 ? 'just now' : m < 60 ? m + ' min old' : m < 2880 ? Math.round(m / 60) + ' h old' : Math.round(m / 1440) + ' days old';
+  if (dot) dot.className = 'dot' + (m > 360 ? ' bad' : m > 60 ? ' old' : '');
+  var w = document.getElementById('pxwarn'); if (w) w.hidden = m <= 60;
+}
+function bmHealth(b){ var h = document.getElementById('health'); if (!h) return; h.hidden = !h.hidden;
+  b.setAttribute('aria-expanded', h.hidden ? 'false' : 'true'); }
+document.addEventListener('DOMContentLoaded', function(){ bmAge(); setInterval(bmAge, 60000); });
+window.addEventListener('load', function(){   // the prop sheets' player seasons: after the page has drawn
+  var p = window.OS && OS.ph; if (!p) return;
+  var s = document.createElement('script'); s.src = p; s.async = true; document.head.appendChild(s); });
 """
 
 
@@ -134,6 +215,12 @@ LIVE_JS = r"""
       row.innerHTML = '<span class="live">LIVE</span><small>' + scoreTxt(g, hs, as) + '</small>';
     }
   }
+  // a game's page loaded after the scores came in (JS bmPanel): write them into it too
+  window.BMLive = {panel: function (id) {
+    var m = /^d([0-9]+)$/.exec(String(id || '')); if (!m) return;
+    var i = parseInt(m[1], 10);
+    G.forEach(function (g) { if (g.i === i) apply(g); });
+  }};
   function liveResults() {
     var box = document.getElementById('live_results'); if (!box) return;
     var done = G.filter(function (g) { return g.st !== 'post' && g.priced && g.res && g.bet; });
@@ -160,8 +247,10 @@ LIVE_JS = r"""
       '<th>1u P/L</th><th>Prediction (blend)</th></tr></thead><tbody>' + rows + '</tbody></table></div></div>';
   }
   function stamp() {
-    var s = document.getElementById('liveinfo');
-    if (s) s.textContent = ' · live ' + new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+    var s = document.getElementById('liveinfo'), sc = document.getElementById('scinfo');
+    var t = new Date().toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+    if (sc) { sc.textContent = 'Scores live ' + t; if (s) s.textContent = ''; }
+    else if (s) s.textContent = ' · live ' + t;
   }
   function refresh(force) {
     var now = Date.now();
@@ -247,7 +336,10 @@ CLOUD_JS = r"""
     if (b && v.tab !== 'games') tab(v.tab, b);
     var g = v.game && (window.BM || []).filter(function (x) { return x.home + '|' + x.away === v.game; })[0];
     if (g) { show(g.i); if (!v.detail) document.body.classList.remove('show-detail'); }
-    if (v.y) setTimeout(function () { window.scrollTo(0, v.y); }, 40);
+    if (!v.y) return;
+    var lt = document.querySelector('#' + v.tab + ' .lazytab[data-src]');   // a tab that loads when opened: once it has
+    if (lt && window.bmLoad) bmLoad(lt, function () { window.scrollTo(0, v.y); });
+    else setTimeout(function () { window.scrollTo(0, v.y); }, 40);
   })();
 
   // ---- a newer page published (a scheduled run, or a run started somewhere else)?
@@ -270,7 +362,7 @@ CLOUD_JS = r"""
   });
   setInterval(function () { if (document.visibilityState === 'visible') check(false); }, 180000);
 
-  window.OSRun = {reload: function () { reload(); }, tap: function () {}, sheet: function () {},
+  window.OSRun = {reload: function (b) { reload(b); }, tap: function () {}, sheet: function () {},
                   hide: function () { var c = $('oscard'); if (c) c.hidden = true; }};
   if (!C.repo) return;
 
@@ -536,43 +628,130 @@ def status_data(res: engine.RunResult, build: str) -> dict:
             "games": [{"ko": g["ko"], "st": g["st"], "match": g["match"]} for g in live_data(res)]}
 
 
+def _frag(el_id: str, html) -> str:
+    """A part of the page loaded when it's first opened: a script handing its HTML to the page (JS bmPanel)."""
+    return f"bmPanel({json.dumps(el_id)}, {json.dumps(str(html))});\n"
+
+
+def _ph_part(data: dict) -> str:
+    """The players' seasons for the prop sheets as a part of the page: a script that adds them as JSON (#bmph,
+    read by theme.PAGE_JS when a sheet opens). pagecheck checks this exact form."""
+    return ("(function () { var s = document.createElement('script'); s.type = 'application/json'; s.id = 'bmph'; "
+            "s.textContent = " + json.dumps(json.dumps(data, separators=(",", ":"))) + "; document.body.appendChild(s); })();\n")
+
+
+def health_rows(res: engine.RunResult) -> list[tuple[str, str, str]]:
+    """The data-health panel: (source, 'ok' / 'warn' / 'info', what this run had), over the games still to come."""
+    up = [d for d in res.games if A.card_group(d) != "started"]
+    nfl = [d for d in up if d["sport"] == "nfl"]
+    soc = [d for d in up if d["sport"] == "soccer"]
+    rows = []
+    if up:
+        q = [A.data_quality(d) for d in up]
+        priced = sum(1 for x in q if x["venues"])
+        ven = collections.Counter(v for x in q for v in x["venues"])
+        rows.append(("Prices", "ok" if priced == len(up) else "warn",
+                     f"{priced} of {len(up)} games to come priced where you can bet"
+                     + (" (" + ", ".join(f"{k} {v}" for k, v in ven.items()) + ")" if ven else "")))
+        mk = sum(1 for d in up if A.market_chances(d) is not None)
+        rows.append(("Market chances (no vig)", "ok" if mk == len(up) else "warn", f"{mk} of {len(up)} games"))
+        est = sum(1 for d in up if d.get("kickoff_est"))
+        rows.append(("Kickoff times", "warn" if est else "ok", f"{est} estimated" if est else "all from ESPN's schedule"
+                     if all(str(d.get("kickoff_src") or "") == "espn" for d in up) else "all confirmed"))
+    if nfl:
+        inj = sum(1 for d in nfl if d.get("injuries"))
+        rows.append(("NFL injuries (ESPN)", "ok" if inj == len(nfl) else "warn", f"{inj} of {len(nfl)} games"))
+        wx = sum(1 for d in nfl if d.get("weather"))
+        rows.append(("NFL weather", "ok" if wx == len(nfl) else "warn", f"{wx} of {len(nfl)} games"))
+    if soc:
+        av = sum(1 for d in soc if "absences" in A.data_quality(d)["have"])
+        rows.append(("Soccer absences", "ok" if av == len(soc) else "warn", f"{av} of {len(soc)} matches"
+                     + ("" if av == len(soc) else ": FotMob isn't answering automated requests; FPL covers the "
+                        "Premier League")))
+        lu = sum(1 for d in soc if (d.get("lineup") or {}).get("type") == "confirmed")
+        rows.append(("Soccer lineups", "info", f"{lu} of {len(soc)} confirmed (teams name them about an hour before "
+                     "kickoff)"))
+    return rows
+
+
 def build_html(res: engine.RunResult, build: str | None = None) -> str:
+    """The whole page in one file (every game page and tab inline): for publishing index.html on its own."""
+    return build_page(res, build, lazy=False)[0]
+
+
+def build_page(res: engine.RunResult, build: str | None = None, lazy: bool = True) -> tuple[str, dict]:
+    """(index.html, {path: script}). lazy: each game's page (but the first) and the Results, Model history and Pick
+    tracker tabs go in g/<build>/*.js, loaded when first opened, and the prop sheets' player seasons in
+    g/<build>/ph.js, loaded after the page has drawn. The page itself is then a small fraction of the whole."""
     from . import cloud
     build = build or _build_id()
+    base, parts = f"g/{build}", {}
     rp = cloud.repo() if (cloud.in_actions() or cloud.enabled()) else None  # a Run button only where runs can start
     unit = slate.user_config().get("unit", 10)
     games = res.games
-    # game list: best bets first, under a heading per label (each card shows its kickoff day and time)
+    # game list: best bets first, under a heading per label; games under way or finished in their own closed box
     ordered = A.order_games(list(enumerate(games)))
     first = ordered[0][0] if ordered else None
-    grp = {i: A.card_group(d) for i, d in ordered}
-    gn = {}
-    for g in grp.values():
-        gn[g] = gn.get(g, 0) + 1
-    items, last = [], None
-    for i, d in ordered:
-        if grp[i] != last:
-            items.append(tags.div(A.GROUP_TITLE[grp[i]], " · ", tags.span(str(gn[grp[i]]), class_="n"), class_="daygroup"))
-            last = grp[i]
-        items.append(A.game_card(i, d, i == first, onclick=f"show({i})",  # its bet line opens the sheet on its page
-                                 sheet=A.sheet_id("g", engine.game_id(d))))
-    items.append(tags.div("No games with this label for this league.", id="kempty", class_="empty", style="display:none"))
-    details = []
+    groups: dict[str, list] = {}
+    for n, (i, d) in enumerate(ordered):
+        g = A.card_group(d)
+        card = A.game_card(i, d, i == first, onclick=f"show({i})",  # its bet line opens the sheet on its page
+                           sheet=A.sheet_id("g", engine.game_id(d)))
+        ko = A._kick_utc(d)
+        card.attrs.update({"data-g": g, "data-o": str(n), "data-ko": (ko.isoformat() + "Z") if ko is not None else ""})
+        groups.setdefault(g, []).append(card)
+    up_secs = [tags.section(tags.div(A.GROUP_TITLE[g], " · ", tags.span(str(len(cs)), class_="n"), class_="daygroup"),
+                            *cs, class_="ggroup", **{"data-g": g}) for g, cs in groups.items() if g != "started"]
+    up_secs.append(tags.section(tags.div("By kickoff · ", tags.span("0", class_="n"), class_="daygroup"),
+                                class_="ggroup flatg", **{"data-g": "flat"}))
+    done = groups.get("started") or []
+    done_sec = tags.section(
+        tags.button(tags.span(A.GROUP_TITLE["started"], " · ", tags.span(str(len(done)), class_="n")),
+                    tags.span("›", class_="chev", **{"aria-hidden": "true"}), type="button", class_="donebtn",
+                    onclick="bmDone()", **{"aria-expanded": "false", "aria-controls": "donebox"}),
+        *done, id="donebox", class_="ggroup donebox", **{"data-g": "started"}) if done else None
+    items = [tags.div(*up_secs, id="upnext"), done_sec,
+             tags.div("No games match these filters.", id="kempty", class_="empty", style="display:none")]
+    details, sheets = [], {}
     for i, d in enumerate(games):
         try:
             body = A.nfl_detail(d, unit) if d["sport"] == "nfl" else A.soccer_detail(d, unit)
         except Exception as e:
             body = tags.div(f"Could not draw this game: {e}", class_="empty")
-        details.append(tags.div(body, id=f"d{i}", class_="dsnap", style="" if i == first else "display:none"))
+        gid = engine.game_id(d)
+        sheets[A.sheet_id("g", gid)] = sheets[A.sheet_id("h", gid)] = i  # its sheets live on its page (JS bmSheetWait)
+        if lazy and i != first:
+            parts[f"{base}/d{i}.js"] = _frag(f"d{i}", body)
+            details.append(tags.div(id=f"d{i}", class_="dsnap", style="display:none", **{"data-src": f"{base}/d{i}.js"}))
+        else:
+            details.append(tags.div(body, id=f"d{i}", class_="dsnap", style="" if i == first else "display:none"))
+
+    def lazytab(name, content):
+        if not lazy or content is None:
+            return content
+        parts[f"{base}/tab-{name}.js"] = _frag(f"t_{name}", content)
+        return tags.div(tags.div(tags.span(class_="spin", **{"aria-hidden": "true"}), "Loading…", class_="lazy-wait"),
+                        id=f"t_{name}", class_="lazytab", **{"data-src": f"{base}/tab-{name}.js"})
 
     comps = sorted({d["comp"] for d in games}, key=lambda c: list(A.COMP_NAMES).index(c) if c in A.COMP_NAMES else 9)
-    chips = tags.div(tags.button("All", class_="on", onclick="league('ALL', this)"),
-                     *[tags.button(A.COMP_NAMES.get(c, c), onclick=f"league('{c}', this)") for c in comps],
-                     class_="chips lchips")  # lchips: the league filter only, not a game's props team tabs
+    chips = tags.div(tags.button("All", class_="on", onclick="league('ALL', this)", **{"aria-pressed": "true"}),
+                     *[tags.button(A.COMP_NAMES.get(c, c), onclick=f"league('{c}', this)", **{"aria-pressed": "false"})
+                       for c in comps],
+                     class_="chips lchips", role="group", **{"aria-label": "League"})  # not a game's props team tabs
     kn = A.kind_counts(games)  # kchips: the label filter (the counts follow the league filter)
     kchips = tags.div(*[tags.button(lab, tags.span(str(kn.get(k, 0)), class_="n"), class_="on" if k == "ALL" else None,
-                                    onclick=f"kindf('{k}', this)", **{"data-k": k}) for k, lab in A.KIND_FILTER],
-                      class_="chips kchips")
+                                    onclick=f"kindf('{k}', this)",
+                                    **{"data-k": k, "aria-pressed": "true" if k == "ALL" else "false"})
+                        for k, lab in A.KIND_FILTER],
+                      class_="chips kchips", role="group", **{"aria-label": "Bet label"})
+    findbar = tags.div(
+        tags.input(type="search", id="gsearch", placeholder="Search teams or leagues", autocomplete="off",
+                   oninput="gfind(this.value)", **{"aria-label": "Search games"}),
+        tags.div(tags.button("Best first", class_="on", type="button", onclick="sortG('best', this)",
+                             **{"aria-pressed": "true"}),
+                 tags.button("Kickoff", type="button", onclick="sortG('ko', this)", **{"aria-pressed": "false"}),
+                 class_="seg2", role="group", **{"aria-label": "Order"}),
+        class_="findbar")
 
     # recommended bets
     idx = {engine.game_id(d): i for i, d in enumerate(games)}
@@ -620,9 +799,9 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
     except Exception:
         price_sec = None
 
-    # results: model vs books vs actual (with the leans / least-bad picks and the price log)
-    from . import results as R
-    results_sec = tags.div(ledger_view(), R.view(unit, limit=80), price_sec)
+    # results: how the forecasts have done, the ledger, model vs books vs actual (leans, least-bad, the price log)
+    from . import perf, results as R
+    results_sec = tags.div(perf.view(), ledger_view(), R.view(unit, limit=80), price_sec)
 
     # model history: every past game predicted vs what happened
     from . import history as H
@@ -646,19 +825,45 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
     nrec = len(engine.bettable(res))
     run_btn = tags.button(HTML(PLAY_SVG), tags.span("Run"), id="osrun", type="button", class_="run-btn",
                           onclick="OSRun.tap()", title="Run the model on GitHub now (about a minute)") if rp else None
-    if rp:
-        stale = tags.div(tags.div(
-            f"Prices as of the {ran} run. Runs repeat about every 20 minutes in the 6 hours before kickoffs; this "
-            "phone starts one if prices are over an hour old then. Scores update live. Tap Run for fresh prices. ",
-            tags.button("Run options", type="button", class_="oslink", onclick="OSRun.sheet()")),
-            class_="stale")
-    else:
-        stale = tags.div("Snapshot: prices and injuries are as of the model run and may have moved. Scores update live "
-                         "from ESPN whenever you open or come back to this page. On the PC: Run model for fresh prices.",
-                         class_="stale")
+    # under the filters: how old the prices are (the page keeps it current), how many games, and the data's health
+    hrows = health_rows(res)
+    gaps = sum(1 for _, lv, _ in hrows if lv == "warn")
+    n_done = len(groups.get("started") or [])
+    status = tags.div(
+        tags.span(tags.span(id="pxdot", class_="dot"), "Prices ", tags.b(f"from {ran}", id="pxage"), class_="it",
+                  title=f"Model run {ran}"),
+        tags.span(tags.b(str(len(games) - n_done)), " to come · ", tags.b(str(n_done)), " under way or finished",
+                  class_="it"),
+        tags.span(tags.button("Data: " + ("complete" if not gaps else f"{gaps} gap{'s' if gaps != 1 else ''}") + " ▾",
+                              type="button", onclick="bmHealth(this)", **{"aria-expanded": "false", "aria-controls": "health"}),
+                  class_="it"),
+        class_="statusbar")
+    cadence = ("Runs repeat about every 20 minutes in the 6 hours before kickoffs (GitHub skips some); this phone starts "
+               "one if prices are over an hour old then. Tap Run for fresh prices." if rp else
+               "Prices and injuries are as of the model run; on the PC, Run model for fresh ones.")
+    health = tags.div(
+        tags.table(tags.tbody(*[tags.tr(tags.td(nm), tags.td(tags.span(class_=f"hdot {lv}" if lv != "ok" else "hdot"),
+                                                             {"ok": "OK", "warn": "Gap", "info": "Info"}[lv], class_="q"),
+                                        tags.td(txt)) for nm, lv, txt in hrows])) if hrows else None,
+        tags.div(cadence + " Scores update live from ESPN while this page is open. ",
+                 tags.button("Run options", type="button", class_="oslink", onclick="OSRun.sheet()") if rp else None,
+                 class_="note"),
+        tags.details(tags.summary("Notes from this run"), tags.ul(*[tags.li(str(x)) for x in (res.notes or [])]))
+        if res.notes else None,
+        id="health", class_="health", hidden="")
+    pxwarn = tags.div("Prices are over an hour old and may have moved. " +
+                      ("Tap Run for fresh ones." if rp else "On the PC: Run model for fresh ones."),
+                      id="pxwarn", class_="stale", hidden="")
+    hint = tags.div("Chances on each card blend the model with the market; the likeliest exact score has its own, "
+                    "much smaller, chance. Tap a game for the model and the market on their own.",
+                    class_="pagehint cards")
+    ph = A.ph_data(games)
+    if lazy and ph:
+        parts[f"{base}/ph.js"] = _ph_part(ph)
     os_cfg = {"repo": rp, "wf": cloud.WORKFLOW, "branch": os.environ.get("GITHUB_REF_NAME") or "main",
               "build": build, "steps": cloud.STEP_TEXT, "weights": cloud.STEP_WEIGHT,
-              "ran": _utc_iso(res.ran_at), "auto_min": AUTO_MIN, "auto_h": AUTO_H}
+              "ran": _utc_iso(res.ran_at), "auto_min": AUTO_MIN, "auto_h": AUTO_H,
+              "ph": f"{base}/ph.js" if lazy and ph else None}
     run_ui = [tags.div(tags.div(tags.b("Running the model on GitHub", id="ostitle"), tags.span(id="ostime", class_="ostime"),
                                 tags.button("×", type="button", class_="osx", onclick="OSRun.hide()",
                                             **{"aria-label": "Hide"}), class_="osrow"),
@@ -669,7 +874,7 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
     page = tags.html(
         tags.head(tags.meta(charset="utf-8"),
                   tags.meta(name="viewport", content="width=device-width, initial-scale=1, viewport-fit=cover"),
-                  tags.meta(name="theme-color", content="#080d1b"),
+                  tags.meta(name="theme-color", content="#0b1220"),
                   tags.title(f"{T.APP_NAME} - latest run"),
                   tags.script(HTML(T.PAGE_JS)),
                   HTML(T.FONTS),
@@ -679,40 +884,44 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
             tags.header(
                 tags.div(T.brand(),
                          tags.div(tags.div(f"Model run {ran}"),
-                                  tags.div(f"Scores {sc_txt}", tags.span(id="liveinfo")), class_="runinfo"),
+                                  tags.div(tags.span(f"Scores {sc_txt}", id="scinfo"), tags.span(id="liveinfo")),
+                                  class_="runinfo"),
                          run_btn, T.theme_button(), class_="topbar"),
-                tags.nav(tags.button("Games", id="tabgames", class_="on", onclick="tab('games', this)"),
+                tags.nav(tags.button("Games", id="tabgames", class_="on", onclick="tab('games', this)",
+                                     **{"aria-current": "page"}),
                          tags.button("Bets to take", tags.span(str(nrec), class_="count") if nrec else None,
                                      onclick="tab('bets', this)"),
                          tags.button("Results", onclick="tab('results', this)"),
                          tags.button("Model history", onclick="tab('history', this)"),
-                         tags.button("Pick tracker", onclick="tab('tracker', this)"), class_="tabs"),
+                         tags.button("Pick tracker", onclick="tab('tracker', this)"), class_="tabs",
+                         **{"aria-label": "Sections"}),
                 class_="appbar"),
-            tags.div(
-                stale,
-                tags.div(chips, kchips, tags.div(tags.div(*items, id="game_list"), tags.div(*details, id="game_detail"),
-                                         class_="layout"), id="games", class_="sec on"),
+            tags.main(
+                tags.div(chips, kchips, findbar, status, health, pxwarn, hint,
+                         tags.div(tags.div(*items, id="game_list"), tags.div(*details, id="game_detail"),
+                                  class_="layout"), id="games", class_="sec on"),
                 tags.div(bets, id="bets", class_="sec"),
-                tags.div(tags.div(id="live_results"), results_sec, id="results", class_="sec"),
-                tags.div(hist_sec, id="history", class_="sec"),
-                tags.div(tracker, id="tracker", class_="sec"),
+                tags.div(tags.div(id="live_results"), lazytab("results", results_sec), id="results", class_="sec"),
+                tags.div(lazytab("history", hist_sec), id="history", class_="sec"),
+                tags.div(lazytab("tracker", tracker), id="tracker", class_="sec"),
                 class_="wrap"),
             *run_ui,
-            A.ph_script(games),  # each NFL player's season, for the prop sheets (theme.PAGE_JS)
+            None if lazy else A.ph_script(games),  # each player's season, for the prop sheets (theme.PAGE_JS)
             tags.script(HTML(JS)),
+            tags.script(HTML("window.BMS = " + json.dumps(sheets) + ";")),
             tags.script(HTML("window.BM = " + json.dumps(live_data(res)).replace("</", "<\\/") + ";\n"
                              "window.OS = " + json.dumps(os_cfg).replace("</", "<\\/") + ";")),
             tags.script(HTML(LIVE_JS)),
             tags.script(HTML(CLOUD_JS)),
             class_="snap"),
         lang="en")  # lets the browser hyphenate long team names on a phone
-    return "<!doctype html>\n" + str(page)
+    return "<!doctype html>\n" + str(page), parts
 
 
 LEDGER_CSS = """
-.ledger-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px;
-  margin: 0 0 16px; box-shadow: var(--shadow-1); max-width: 920px; }
-.ledger-card h3 { font-size: 1rem; font-weight: 700; margin: 0 0 8px; color: var(--ink); }
+.ledger-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 16px 18px;
+  margin: 0 0 16px; max-width: 920px; }
+.ledger-card h3 { font-size: 1rem; font-weight: 650; margin: 0 0 8px; color: var(--ink); }
 .ledger-card p { color: var(--ink-2); font-size: .86rem; line-height: 1.55; margin: 0 0 8px; }
 .ledger-card code { font-size: .8rem; background: var(--surface-3); border-radius: 6px; padding: 1px 6px;
   color: var(--ink); overflow-wrap: anywhere; }
@@ -773,14 +982,45 @@ def ledger_view():
         class_="ledger-card", id="ledger")
 
 
-def save(res: engine.RunResult) -> Path:
-    """snapshot/index.html plus status.json (same build id in both), and the forecast ledger's public files."""
+KEEP_BUILDS = 3   # g/<build>/ folders kept on this computer: the newest few (a page still open uses its own build's)
+_BUILD_DIR = re.compile(r"^\d{8}T\d{6}Z(-\d+)?$")
+
+
+def _write(path: Path, text: str) -> None:
+    """Write a file whole or not at all (a temporary file, then a rename)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
+def _prune_builds(folder: Path, keep: str) -> None:
+    """Delete older g/<build>/ folders, keeping `keep` and the newest few before it. Only build-named folders."""
+    import shutil
+    g = folder / "g"
+    if not g.is_dir():
+        return
+    olds = sorted((p for p in g.iterdir() if p.is_dir() and _BUILD_DIR.match(p.name) and p.name != keep),
+                  key=lambda p: p.name, reverse=True)
+    for p in olds[KEEP_BUILDS - 1:]:
+        shutil.rmtree(p, ignore_errors=True)
+
+
+def save(res: engine.RunResult, lazy: bool = True) -> Path:
+    """snapshot/index.html plus status.json (same build id in both), the parts of the page it loads when they're
+    first opened (g/<build>/, written before the page that names them), and the forecast ledger's public files.
+    lazy=False puts the whole page in index.html (for publishing that one file on its own)."""
     build = _build_id()
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    tmp = OUT.with_suffix(".html.tmp")
-    tmp.write_text(build_html(res, build), encoding="utf-8")
-    tmp.replace(OUT)
-    (OUT.parent / "status.json").write_text(json.dumps(status_data(res, build)), encoding="utf-8")
+    html, parts = build_page(res, build, lazy=lazy)
+    for rel, text in parts.items():
+        _write(OUT.parent / rel, text)
+    _write(OUT, html)
+    _write(OUT.parent / "status.json", json.dumps(status_data(res, build)))
+    try:
+        _prune_builds(OUT.parent, build)
+    except OSError as e:
+        print(f"  ! older page parts not cleared: {e}")
     try:
         from . import ledger
         ledger.export(OUT.parent)
@@ -823,13 +1063,16 @@ def save_and_publish(res: engine.RunResult, min_gap_min: float = 0) -> str:
             and db.cache_get("snapshot:published", min_gap_min / 60) is not None:
         # automatic update inside the gap: skip building the page too (keeps the app smooth while it runs)
         return "Snapshot not rebuilt; the phone page uploads again within 15 minutes (it shows live scores itself meanwhile)"
-    path = save(res)
+    from . import cloud
+    c = slate.user_config()
+    # publishing straight from this PC uploads index.html alone, so that page must hold everything itself
+    single = (not os.environ.get("BETMODEL_NO_PUBLISH") and not cloud.enabled()
+              and bool(c.get("github_token") and c.get("github_repo")))
+    path = save(res, lazy=not single)
     if os.environ.get("BETMODEL_NO_PUBLISH"):
         return f"Snapshot saved to {path.parent.name}/{path.name} (publishing is off for this copy)"
-    from . import cloud
     if cloud.enabled():  # the runs on GitHub publish the page; this PC only keeps a local copy
         return f"Snapshot saved to {path.parent.name}/{path.name} (the phone page is published by the runs on GitHub)"
-    c = slate.user_config()
     tok, repo = c.get("github_token"), c.get("github_repo")
     if not (tok and repo):
         return f"Snapshot saved to {path.parent.name}/{path.name} (add a GitHub token with keys.bat to view it from anywhere)"

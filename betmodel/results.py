@@ -622,7 +622,9 @@ def view(unit: float = 10.0, limit: int = 200):
     top = tags.div(
         tags.div(tags.h4("How the bets did"),
                  tags.div("A paper record: exactly 1 unit on every tracked pick, whether or not it was placed (your own "
-                          "bets are in the Pick tracker). Recommended picks are the ones worth money: a price at "
+                          "bets are in the Pick tracker). STAY AWAY games count as not bet.", class_="note"),
+                 tags.details(tags.summary("How these records work"), tags.div(
+                          "Recommended picks are the ones worth money: a price at "
                           "DraftKings, Kalshi or Polymarket beats the market (the exchanges' mid prices, no vig; an "
                           "exchange's own price is checked against the other venues) by your minimum edge. Every other "
                           "game shows the model's lean or least-bad pick, which aren't expected to profit. STAY AWAY "
@@ -641,7 +643,7 @@ def view(unit: float = 10.0, limit: int = 200):
                           "forecast made before kickoff counts, even when its pick doesn't (a pick logged after "
                           "kickoff is set aside; the forecast made before it isn't). Player props have their own "
                           "record in the Pick tracker; soccer half bets (Kalshi) have their own section below, outside "
-                          "these records.", class_="note"),
+                          "these records.", class_="note"), class_="rmore"),
                  class_="rhead"),
         tags.div(kpi("Recommended game picks", _rec_txt(rec) if rec["n"] else "-",
                      (f"{money(rec)} at 1u each (paper)" + (f" · {rec['open']} open" if rec["open"] else ""))
