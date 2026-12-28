@@ -761,9 +761,18 @@ def main(argv=None):
     if argv[:1] == ["cloud"]:  # its own sub-commands (and their --help)
         from . import cloud
         return cloud.main(argv[1:] or ["--help"])
+    if argv[:1] == ["evaluate"]:
+        from . import evaluate
+        return evaluate.main(argv[1:])
+    if argv[:1] == ["ledger"]:
+        from . import ledger
+        return ledger.main(argv[1:] or ["--help"])
     ap = argparse.ArgumentParser(prog="betmodel", description="NFL + European soccer pricing models")
     ap.add_argument("-q", "--quiet", action="store_true")
     sp = ap.add_subparsers(dest="sport", required=True)
+    sp.add_parser("evaluate", help="walk-forward accuracy of every forecast stream (model, market-free model, Elo, "
+                                   "market) on the same games, with 95%% intervals; --help for options")
+    sp.add_parser("ledger", help="the append-only forecast ledger: verify | export | horizons | status")
 
     p = sp.add_parser("daily", help="grade picks, price today's NFL + soccer slates, log new picks")
     p.add_argument("--nfl-only", action="store_true"); p.add_argument("--soccer-only", action="store_true")

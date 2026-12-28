@@ -104,8 +104,8 @@ automatically to a web page you can open from any phone, even when the PC is off
 
 One-time setup (about 5 minutes):
 1. Create a free account at github.com.
-2. Create a new repository (the **+** at top right → New repository). Give it a hard-to-guess name such
-   as `bm-k7r2xq`, choose **Public**, and tick **Add a README file**.
+2. Create a new repository (the **+** at top right → New repository). Give it a name such as `bm-k7r2xq`,
+   choose **Public**, and tick **Add a README file**.
 3. In that repo: **Settings → Pages → Deploy from a branch → `main` / `(root)` → Save**.
 4. Create an access token: github.com/settings/personal-access-tokens/new. Choose Repository access:
    **Only select repositories** → your repo, then Permissions: **Contents → Read and write** → Generate. Copy it.
@@ -114,9 +114,11 @@ One-time setup (about 5 minutes):
 6. Run the model once. The notes show `Snapshot published: https://yourname.github.io/bm-k7r2xq/`.
    Bookmark it or add it to your phone's home screen. It refreshes about a minute after each run.
 
-Privacy: free GitHub Pages sites are public, so anyone with the exact link can see the page. That's
-why the repo name should be unguessable. The page contains the picks, prices and your tracker,
-never your keys or settings. Without the GitHub runs below, the page is frozen at the PC's last run.
+Privacy: free GitHub Pages sites are public, and so is a public repo: it's listed on your GitHub profile, and
+the page's address follows from the repo's name, so an odd name doesn't hide anything. Treat the page as public:
+it contains the picks, prices and your tracker, never your keys or settings. With the GitHub runs below, the
+saved data file on the repo's release (the whole database, tracker included) is public too. Without them, the
+page is frozen at the PC's last run.
 
 ### Run it from anywhere (GitHub runs the model for you)
 

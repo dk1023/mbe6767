@@ -28,11 +28,7 @@ on:
     - cron: "37 * * * *"       # scores (a model run before kickoffs)
     - cron: "52 * * * *"       # scores (a model run before kickoffs)
 
-permissions:
-  contents: write              # save the data file on the release (and a rare keep-alive commit)
-  pages: write                 # publish the page
-  id-token: write              # (required by the Pages publish step)
-  actions: write               # before kickoffs, line up the next model run (oddsea-next.yml)
+permissions: {}                # nothing by default: each job below asks only for what it uses
 
 concurrency:                   # one run at a time per branch; a new one waits for the current one
   group: ${{ github.ref_name == 'main' && 'oddsea' || format('oddsea-{0}', github.ref_name) }}
@@ -48,11 +44,17 @@ jobs:
     name: Update OddSea
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      contents: write          # save the data file on the release (and a rare keep-alive commit, made through the API)
+      actions: write           # before kickoffs, line up the next model run (oddsea-next.yml)
     outputs:
       deploy: ${{ steps.model.outputs.deploy }}
     steps:
+      # actions are pinned to an exact commit (the version tag is in the comment), so a moved tag can't change them
       - name: Get the code
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false   # no key left on disk for later steps
 
       - name: Decide what to run
         id: plan
@@ -65,7 +67,7 @@ jobs:
       - name: Set up Python
         id: py
         if: steps.plan.outputs.go == 'true'
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.14"
 
@@ -73,7 +75,7 @@ jobs:
       - name: Restore the Python packages
         id: venv
         if: steps.plan.outputs.go == 'true'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: .venv
           key: venv-${{ runner.os }}-${{ steps.py.outputs.python-version }}-${{ hashFiles('requirements-cloud.txt') }}
@@ -91,7 +93,7 @@ jobs:
       # the newest saved copy of the downloaded NFL / soccer files (saved again below whenever one was re-downloaded)
       - name: Restore the NFL and soccer files
         if: steps.plan.outputs.go == 'true'
-        uses: actions/cache/restore@v6
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             data/nfl
@@ -110,14 +112,14 @@ jobs:
 
       - name: Upload the page
         if: steps.model.outputs.deploy == 'true'
-        uses: actions/upload-pages-artifact@v5
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf  # v5.0.1
         with:
           path: snapshot
 
       - name: Save the NFL and soccer files
         if: steps.model.outcome == 'success'
         continue-on-error: true
-        uses: actions/cache/save@v6
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: |
             data/nfl
@@ -130,12 +132,15 @@ jobs:
     if: needs.update.outputs.deploy == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      pages: write             # publish the page
+      id-token: write          # (required by the Pages publish step)
     environment:
       name: github-pages
       url: ${{ steps.pages.outputs.page_url }}
     steps:
       - name: Publish the page
         id: pages
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
         with:
           reporting_interval: 2000   # check every 2 s whether the page is live (default 5 s)

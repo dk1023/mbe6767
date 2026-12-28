@@ -4,6 +4,7 @@ from any phone with the PC switched off."""
 from __future__ import annotations
 
 import base64
+import collections
 import json
 import os
 import urllib.error
@@ -61,6 +62,8 @@ LIVE_JS = r"""
   var G = window.BM || [], LIVE = {}, lastFetch = 0, busy = false;
   var LABEL = {rec: 'RECOMMENDED', lean: 'LEAN', neg: 'LEAST-BAD', away: 'STAY AWAY'};
   var OFFRX = /POSTPONE|CANCEL|ABANDON|SUSPEND|DELAY/i;  // ESPN says 'post' for these too: never a final
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {  // text into HTML
+    return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]; }); }
   function dayET(iso) { return new Date(iso).toLocaleDateString('en-CA', {timeZone: 'America/New_York'}).replace(/-/g, ''); }
   function dayUTC(iso) { return iso.slice(0, 10).replace(/-/g, ''); }
   function grade(b, hs, as) {
@@ -77,7 +80,8 @@ LIVE_JS = r"""
     var t = {won: 'HIT', lost: 'MISS', push: 'PUSH'}[g];
     return t ? '<span class="' + (extra || '') + 'res ' + g + '">' + t + '</span>' : '';
   }
-  function scoreTxt(g, hs, as) { return g.sport === 'nfl' ? (g.away + ' ' + as + ' - ' + g.home + ' ' + hs) : (hs + '-' + as); }
+  function scoreTxt(g, hs, as) { return g.sport === 'nfl' ? (esc(g.away) + ' ' + esc(as) + ' - ' + esc(g.home) + ' ' + esc(hs)) :
+    (esc(hs) + '-' + esc(as)); }
   function setNum(el, v) {  // write a score; a changed number gets a quick bump
     if (!el) return;
     var s = String(v);
@@ -142,9 +146,9 @@ LIVE_JS = r"""
       u += ul;
       var act = g.fh > g.fa ? 'H' : (g.fa > g.fh ? 'A' : 'D'), mk = '';
       if (g.pred) { if (act === g.pred) { pw++; mk = ' <span class="pok">✓</span>'; } else { pl++; mk = ' <span class="pbad">✗</span>'; } }
-      rows += '<tr class="' + r + '"><td>' + g.match + '</td><td>' + scoreTxt(g, g.fh, g.fa) + '</td><td><span class="kchip ' +
-        g.bet.kind + '">' + LABEL[g.bet.kind] + '</span> <b>' + g.bet.txt + '</b></td><td>' + chip(r) + '</td><td>' +
-        (away ? 'skipped' : (ul >= 0 ? '+' : '') + ul.toFixed(2) + 'u') + '</td><td>' + g.predtxt + mk + '</td></tr>';
+      rows += '<tr class="' + esc(r) + '"><td>' + esc(g.match) + '</td><td>' + scoreTxt(g, g.fh, g.fa) + '</td><td><span class="kchip ' +
+        esc(g.bet.kind) + '">' + esc(LABEL[g.bet.kind]) + '</span> <b>' + esc(g.bet.txt) + '</b></td><td>' + chip(r) + '</td><td>' +
+        (away ? 'skipped' : (ul >= 0 ? '+' : '') + ul.toFixed(2) + 'u') + '</td><td>' + esc(g.predtxt) + mk + '</td></tr>';
     });
     box.innerHTML = '<div class="rsec"><div class="shead"><h4>Finished since this page was published</h4><div class="srec">' +
       '<span class="big">' + w + '-' + l + (p ? '-' + p : '') + '</span><span class="' + (u >= 0 ? 'pos' : 'neg') + '">1u each (paper): ' +
@@ -618,7 +622,7 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
 
     # results: model vs books vs actual (with the leans / least-bad picks and the price log)
     from . import results as R
-    results_sec = tags.div(R.view(unit, limit=80), price_sec)
+    results_sec = tags.div(ledger_view(), R.view(unit, limit=80), price_sec)
 
     # model history: every past game predicted vs what happened
     from . import history as H
@@ -705,12 +709,83 @@ def build_html(res: engine.RunResult, build: str | None = None) -> str:
     return "<!doctype html>\n" + str(page)
 
 
+LEDGER_CSS = """
+.ledger-card { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 16px 18px;
+  margin: 0 0 16px; box-shadow: var(--shadow-1); max-width: 920px; }
+.ledger-card h3 { font-size: 1rem; font-weight: 700; margin: 0 0 8px; color: var(--ink); }
+.ledger-card p { color: var(--ink-2); font-size: .86rem; line-height: 1.55; margin: 0 0 8px; }
+.ledger-card code { font-size: .8rem; background: var(--surface-3); border-radius: 6px; padding: 1px 6px;
+  color: var(--ink); overflow-wrap: anywhere; }
+.ledger-card .ok { color: var(--good-ink); font-weight: 700; }
+.ledger-card .broken { color: var(--bad-ink); font-weight: 700; }
+.ledger-card details { margin-top: 6px; }
+.ledger-card summary { cursor: pointer; font-weight: 600; font-size: .86rem; color: var(--brand); }
+.ledger-card summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+.ledger-card ul { margin: 8px 0 0; padding-left: 18px; color: var(--ink-2); font-size: .84rem; line-height: 1.55; }
+.ledger-card li { margin-bottom: 4px; }
+"""
+
+METHOD_ITEMS = (
+    ("Model (market-anchored)", "OddSea's shipped model. Its soccer team ratings are fitted on past closing prices, "
+     "and its NFL ratings mix results, play-by-play efficiency (EPA) and past closing lines, so it leans on the "
+     "betting market by design."),
+    ("Market", "today's exchange and sharp-book prices with the bookmaker's margin removed."),
+    ("Blend", "mostly the market with a small share of the model (5% in soccer, 10-15% in the NFL); the calls "
+     "shown on each game come from it. A game with no market price uses the model alone."),
+    ("Market-free model", "the same model fitted on results only (and shots, for soccer), with no prices at all. "
+     "It's recorded for comparison and doesn't decide any bet."),
+    ("Limits", "these are chances, not promises: no forecast here is claimed to beat the betting market, and every "
+     "past result, good or bad, stays in the record."),
+)
+
+
+def ledger_view():
+    """The Results tab's ledger card: what is recorded, since when, whether the chain checks out, downloads."""
+    try:
+        from . import ledger as L
+        rs = L.rows()
+    except Exception:
+        return None
+    if not rs:
+        return None
+    ok, n, _ = L.verify(rs)
+    info = L.start_info() or {}
+    start = (info.get("start_utc") or rs[0]["recorded_utc"] or "")[:10]
+    live = collections.Counter(r["entry_type"] for r in rs if r["kind"] == "live")
+    imp = sum(1 for r in rs if r["kind"] == "imported")
+    return tags.div(
+        tags.h3("Forecast ledger"),
+        tags.p(f"Since {start}, every forecast this page shows, every bet it lists, and how each game and bet ended "
+               "go into an append-only record. Each entry carries the fingerprint (SHA-256) of the one before it, so "
+               "changing or deleting any entry breaks every fingerprint after it. A correction is a new entry that "
+               "points to the one it replaces."),
+        tags.p(f"Recorded live: {live['forecast']:,} forecasts, {live['pick']:,} bets, {live['grade']:,} grades, "
+               f"{live['result']:,} results. Copied in when the ledger started: {imp:,} older records, marked "
+               "'imported' (the chain shows only that they haven't changed since then)."),
+        tags.p("Chain ", tags.span("intact" if ok else "broken", class_="ok" if ok else "broken"),
+               f" · {n:,} entries · newest fingerprint ", tags.code(rs[-1]["row_hash"][:16])),
+        tags.p("Download ", tags.a("ledger.jsonl", href="ledger.jsonl", download=""), " (every entry with its "
+               "fingerprints) or ", tags.a("ledger.csv", href="ledger.csv", download=""), " (one row per entry). "
+               "Check it with ", tags.code("python -m betmodel ledger verify --file ledger.jsonl"), "."),
+        tags.details(tags.summary("How the forecasts are made"),
+                     tags.ul(*[tags.li(tags.b(k + ": "), v) for k, v in METHOD_ITEMS])),
+        tags.style(HTML(LEDGER_CSS)),
+        class_="ledger-card", id="ledger")
+
+
 def save(res: engine.RunResult) -> Path:
-    """snapshot/index.html plus status.json (same build id in both)."""
+    """snapshot/index.html plus status.json (same build id in both), and the forecast ledger's public files."""
     build = _build_id()
     OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_text(build_html(res, build), encoding="utf-8")
+    tmp = OUT.with_suffix(".html.tmp")
+    tmp.write_text(build_html(res, build), encoding="utf-8")
+    tmp.replace(OUT)
     (OUT.parent / "status.json").write_text(json.dumps(status_data(res, build)), encoding="utf-8")
+    try:
+        from . import ledger
+        ledger.export(OUT.parent)
+    except Exception as e:
+        print(f"  ! ledger files not written: {type(e).__name__}: {e}")
     return OUT
 
 

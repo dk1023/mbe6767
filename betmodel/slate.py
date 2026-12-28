@@ -220,7 +220,7 @@ def _log_prices(rows: list[dict], kalshi_rows: list[dict] | None = None, pm_rows
 
 
 # ============================================================================== SOCCER
-def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = None, lu_state=None):
+def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = None, lu_state=None, m_ind=None):
     """details: if a list is passed, a full per-game record (every book's prices, score grid,
     absences, lineups) is appended for each match - used by the app's game pages.
     lu_state: lineup.LiveState - when given, a match with a FotMob lineup is adjusted by the
@@ -386,6 +386,15 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                        for s, t in (("home", h), ("away", a)) if info[s]["missing"]]
         mk = m.predict(h, a, g["comp"], g["neutral"], (mh, ma))
         mk_model = mk
+        ind = None  # the market-free stream: same model and availability inputs, fitted without past prices
+        if m_ind is not None:
+            try:
+                mi = m_ind.predict(h, a, g["comp"], g["neutral"], (mh, ma))
+                xi = mi.x12()
+                ind = {"home": float(xi[0]), "draw": float(xi[1]), "away": float(xi[2]),
+                       "xg": [float(mi.lh), float(mi.la)], "over25": float(mi.total(2.5)[0])}
+            except Exception as e:
+                print(f"  ! market-free soccer model {h} v {a}: {e}")
         p = p_model = mk.x12()
         po_model = mk.total(2.5)[0]
         if "1X2" in g["sharp"]:
@@ -535,6 +544,7 @@ def soccer_slate(m, df, comps, days, av=None, cfg=None, details: list | None = N
                 "best": best,
                 "pick": bool(best and not best.get("block")),
                 "halves": hv,  # Kalshi's half markets priced (halves.price_match), or None
+                "ind": ind,  # market-free model (no past prices in its fit), or None
             })
     _log_prices(price_rows, kalshi_rows, pm_rows)
     return pd.DataFrame(rows), cands
@@ -554,7 +564,7 @@ def _describe(b) -> str:
     return f"{b['market']} {b['selection']}{line} {O.to_american(b['odds'])} ({b['book']}) {b['edge']:+.1%}"
 
 
-def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
+def nfl_slate(m, g, week=None, cfg=None, details: list | None = None, m_ind=None):
     cfg = cfg or user_config()
     tc = tuned().get("nfl", {})
     ws, wt = tc.get("spread_blend_w", 0.1), tc.get("total_blend_w", 0.1)
@@ -604,6 +614,17 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
                              r.home_backup, r.away_backup,
                              home_qb=r.home_qb_id, away_qb=r.away_qb_id, inj_home=ih, inj_away=ia,
                              roof=roof, wind=wind)
+        ind = None  # the market-free stream: same inputs, ratings fitted without closing lines
+        if m_ind is not None:
+            try:
+                mu_i, tau_i = m_ind.expected(
+                    r.home_team, r.away_team, r.neutral,
+                    (r.home_rest - r.away_rest) if pd.notna(r.home_rest) and pd.notna(r.away_rest) else 0,
+                    r.home_backup, r.away_backup, home_qb=r.home_qb_id, away_qb=r.away_qb_id,
+                    inj_home=ih, inj_away=ia, roof=roof, wind=wind)
+                ind = {"margin": float(mu_i), "total": float(tau_i), "home": float(m_ind.win_prob(mu_i))}
+            except Exception as e:
+                print(f"  ! market-free NFL model {r.home_team} v {r.away_team}: {e}")
         inj_pts = m.injury_points(ih, ia)
         lv = live.get((r.home_team, r.away_team))
         # market anchor: Pinnacle if available, else nflverse consensus
@@ -779,6 +800,7 @@ def nfl_slate(m, g, week=None, cfg=None, details: list | None = None):
             details.append(_nfl_detail(m, r, lv, mu, tau, mkt_mu, mkt_tau, mu_b, tau_b, md, td, hw, pm, ml_ref,
                                        ih, ia, inj_pts, best, ko, started, cfg))
             details[-1]["kickoff_src"], details[-1]["kickoff_est"] = ko_src, ko_est
+            details[-1]["ind"] = ind
             details[-1]["weather"] = {"roof": roof if isinstance(roof, str) else "retractable/unknown",
                                       "wind": wind, "temp": temp, "precip": precip, "snow": snow,
                                       "turf": bool(sit.get("turf")), "pts": 2 * m.weather_points(roof, wind)}

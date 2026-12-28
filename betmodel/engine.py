@@ -2,7 +2,6 @@
 grade old picks, price every game, log new picks. Shared by the Shiny app and the `daily` command."""
 from __future__ import annotations
 
-import pickle
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -35,6 +34,25 @@ def game_id(d: dict) -> str:
     return f"{d['sport']}|{d['home']}|{d['away']}"
 
 
+# The market-free stream: the shipped model refit with no past prices in its target (soccer's ratings otherwise
+# come from past closing prices; NFL's mix in closing lines). Stored next to every forecast in the ledger so the
+# shipped, market-free, market and blended forecasts can be compared on the same games. It doesn't change any bet.
+INDEPENDENT = {"soccer": {"market_weight": 0.0}, "nfl": {"w_market": 0.0}}
+
+
+def _independent(fit, label: str, notes: list):
+    """Fit the market-free model; a failure only costs that stream (noted), never the run."""
+    import time
+    t = time.time()
+    try:
+        m = fit()
+        print(f"  market-free {label} model fitted in {time.time() - t:.1f}s")
+        return m
+    except Exception as e:
+        notes.append(f"Market-free {label} model unavailable this run ({type(e).__name__}: {e})")
+        return None
+
+
 def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: bool = True,
         publish: bool = True) -> RunResult:
     cfg = cfg or slate.user_config()
@@ -50,6 +68,14 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
                          "(marked 'recomputed': calls weren't stored with forecasts before Dec 2026)")
     except Exception as e:
         notes.append(f"Record corrections failed on this run ({type(e).__name__}: {e}); they'll be tried again")
+    try:  # the forecast ledger starts once, before this run logs anything, so this run's entries count as live
+        from . import ledger
+        if imp := ledger.import_history():
+            notes.append(f"Forecast ledger started {imp['start_utc']}: copied in {imp['imported']['forecast']} earlier "
+                         f"forecast(s), {imp['imported']['pick']} pick(s), {imp['imported']['grade']} grade(s) and "
+                         f"{imp['imported']['result']} result(s), marked 'imported'")
+    except Exception as e:
+        notes.append(f"Forecast ledger couldn't start ({type(e).__name__}: {e}); it'll be tried again")
     fit_as_of = pd.Timestamp(db.now())  # the fits see only what's known now (not the last scheduled game's date)
     if cfg.get("odds_source", "free") != "odds_api":  # Kalshi's and Polymarket's price lists, in the background
         import threading
@@ -60,6 +86,9 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     progress(0.04, "Loading NFL schedule, lines, QBs and injury reports")
     g = nfl.load_games()
     nm = nfl.NFLModel(nfl.NFLParams(**tuned.get("nfl", {}).get("params", {}))).fit(g, as_of=fit_as_of)
+    nm_ind = _independent(lambda: nfl.NFLModel(nfl.NFLParams(**{**tuned.get("nfl", {}).get("params", {}),
+                                                                 **INDEPENDENT["nfl"]})).fit(g, as_of=fit_as_of),
+                          "NFL", notes)
     try:  # the 100,000-game simulations match the model's own margin shape
         from . import simulate
         simulate.save_margin_shape(nm)
@@ -89,11 +118,14 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     df = ds.load_all(verbose=False)
     progress(0.45, "Fitting soccer ratings")
     sm = SoccerModel(SoccerParams(**tuned.get("soccer", {}).get("params", {}))).fit(df, as_of=fit_as_of)
+    sm_ind = _independent(lambda: SoccerModel(SoccerParams(**{**tuned.get("soccer", {}).get("params", {}),
+                                                              **INDEPENDENT["soccer"]})).fit(df, as_of=fit_as_of),
+                          "soccer", notes)
     ctm = {c: ds.comp_teams(df, c, sm.teams) for c in cfg["soccer_comps"]}  # each competition's own clubs
     details: list = []
     progress(0.63, "Pricing the NFL week: DraftKings, Kalshi and Polymarket vs the sharp price")
     try:
-        nrows, ncands, sw = slate.nfl_slate(nm, g, None, cfg, details)
+        nrows, ncands, sw = slate.nfl_slate(nm, g, None, cfg, details, m_ind=nm_ind)
         _stamp(details)
     except Exception as e:  # keep the last run's NFL week rather than stopping the whole run
         import traceback
@@ -129,7 +161,8 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
     progress(0.86, "Pricing soccer matches")
     n0 = len(details)
     try:
-        srows, scands = slate.soccer_slate(sm, df, cfg["soccer_comps"], cfg["soccer_days"], av, cfg, details, lu_state)
+        srows, scands = slate.soccer_slate(sm, df, cfg["soccer_comps"], cfg["soccer_days"], av, cfg, details, lu_state,
+                                           m_ind=sm_ind)
         _stamp(details[n0:])
         from . import freeodds
         if un := freeodds.unmatched_note():
@@ -217,10 +250,14 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
                     odds_api.remaining_credits() if cfg.get("odds_source", "free") == "odds_api" else None)
     ran_utc = db.now_utc()  # when these forecasts are saved: a forecast counts only if that's before kickoff
     saved: dict = {}
+    issued = []  # (row, detail) of forecasts saved before kickoff this run: they go in the ledger
     for d in res.games:
         try:
-            st = db.save_prediction(_prediction_row(d, res.ran_at, ran_utc))
+            row = _prediction_row(d, res.ran_at, ran_utc)
+            st = db.save_prediction(row)
             saved[st] = saved.get(st, 0) + 1
+            if st in ("new", "updated"):
+                issued.append((row, d))
         except Exception as e:
             print(f"  ! could not save prediction {d['home']} v {d['away']}: {e}")
     if saved.get("refused"):
@@ -231,6 +268,9 @@ def run(progress=lambda frac, msg: None, cfg: dict | None = None, log_picks: boo
             res.notes.append(f"ESPN: recorded how {ns} earlier game(s) ended after they had left the slate")
     except Exception as e:
         print(f"  ! games stuck short of a final: {e}")
+    from . import ledger
+    if ln := ledger.run_hook(issued):
+        res.notes.append(ln)
     _save_last(res)
     if publish:
         progress(0.96, "Saving / publishing the snapshot page")
@@ -410,16 +450,19 @@ def _player_seasons(details: list, sw) -> int:
 
 
 def _save_last(res: RunResult) -> None:
-    LAST_RUN.parent.mkdir(parents=True, exist_ok=True)
-    with open(LAST_RUN, "wb") as f:
-        pickle.dump(res, f)
+    from . import safepickle
+    safepickle.dump(res, LAST_RUN)
 
 
 def load_last() -> RunResult | None:
-    """The most recent saved run (full model run, possibly with newer scores), or None."""
+    """The most recent saved run (full model run, possibly with newer scores), or None. Loaded with the locked-down
+    loader: the file can come from a download, and a tampered one is refused instead of run."""
+    from . import safepickle
     try:
-        with open(LAST_RUN, "rb") as f:
-            return pickle.load(f)
+        return safepickle.load(LAST_RUN)
+    except safepickle.Blocked as e:
+        print(f"  ! the saved run wasn't loaded: {e}")
+        return None
     except Exception:
         return None
 
@@ -565,6 +608,10 @@ def refresh_scores(progress=lambda frac, msg: None, publish: bool | str = True) 
                         f"{updated} games checked, {live} live, {done} final.")
     if hn:
         res.notes.insert(1, hn)
+    from . import ledger
+    res.notes = [n for n in res.notes if not n.startswith("Ledger")]
+    if ln := ledger.scores_hook():
+        res.notes.append(ln)
     _save_last(res)
     if publish:
         progress(0.85, "Publishing the snapshot page")
